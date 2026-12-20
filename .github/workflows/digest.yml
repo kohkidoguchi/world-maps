@@ -2,12 +2,12 @@ name: News Digest
 
 on:
   schedule:
-    # 主経路は GitHub の cron ではない：Claude Code のクラウド routine が毎日 06:00 JST に
+    # 主経路は GitHub の cron ではない：Claude Code のクラウド routine が毎日 07:00 JST に
     # 「[digest]」空コミットを push し、下の push トリガーで即時実行する（cron は発火率 15% 程度で
-    # 06:13 の配信 cron は一度も動かなかった）。以下の cron は予備。--replies は
+    # 配信 cron はほとんど動かなかった）。以下の cron は予備。--replies は
     # 「当日分が未配信なら配信する」自己修復を含むので、どれか一つ走れば届く。
-    - cron: '13 21 * * *'         # every day 06:13 JST — digest (backup)
-    - cron: '13 22 * * 6'         # Sun 07:13 JST — FRONTIER (backup)
+    - cron: '13 22 * * *'         # every day 07:13 JST — digest (backup)
+    - cron: '13 23 * * 6'         # Sun 08:13 JST — FRONTIER (backup)
     - cron: '17,47 0-14 * * *'    # replies: JST 09:17-23:47 daily
     - cron: '17,47 22-23 * * *'   # replies: JST 07:17-08:47 daily
   push:
@@ -75,9 +75,9 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "flag=--${{ inputs.edition }}" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event.schedule }}" = "13 21 * * *" ]; then
+          elif [ "${{ github.event.schedule }}" = "13 22 * * *" ]; then
             echo "flag=--morning" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event.schedule }}" = "13 22 * * 6" ]; then
+          elif [ "${{ github.event.schedule }}" = "13 23 * * 6" ]; then
             echo "flag=--future" >> $GITHUB_OUTPUT
           else
             echo "flag=--replies" >> $GITHUB_OUTPUT   # schedule(返信) と push([digest]) はここ
