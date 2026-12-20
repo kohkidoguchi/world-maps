@@ -2,9 +2,9 @@ name: World Maps
 
 on:
   schedule:
-    # 毎日 03:00 JST（本紙は毎日 06:00 JST 配信なので、その3時間前に作り直す）。
-    # GitHub の cron は落ちることがあるが、地図が古ければ前回分がそのまま載るだけで本紙は出る。
-    - cron: '0 18 * * *'   # daily 03:00 JST — ahead of the 06:00 JST digest
+    # 本紙は地図を載せなくなったので、ここは対話版サイトを更新するだけ。費用のかからない
+    # 地図（地政学・資本フロー）を週1回だけ作り直す。企業活動マップ（Claude）は停止中。
+    - cron: '0 18 * * 0'   # 毎週月曜 03:00 JST
   workflow_dispatch:
   push:
     branches: [main]       # only builds when the commit message contains [build]
@@ -62,7 +62,11 @@ jobs:
           echo "--- geopolitics_map/build.py ---" >> out/build.log
           (cd geopolitics_map && python build.py) 2>&1 | tee -a out/build.log
 
-      - name: Build corporate activity map
+      # 企業活動マップの抽出（Claude）は 2026-12-20 に停止した。本紙から地図を外したあとは
+      # 対話版サイトのためだけに毎日 API を使うことになり、それが Anthropic 消費の約8割だったため。
+      # 再開するときは下の if を external_build に戻すか、workflow_dispatch に corp 用の入力を足す。
+      - name: Build corporate activity map (停止中・手動実行のときだけ)
+        if: github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
