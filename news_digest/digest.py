@@ -58,9 +58,9 @@ DELIVERY_ACCOUNTS = [(SENDER_EMAIL, GMAIL_APP_PASS)]           # (アドレス, 
 if os.environ.get("DUNSRI_GMAIL_APP_PASSWORD"):
     DELIVERY_ACCOUNTS.append((_DUNSRI_ADDRESS, os.environ["DUNSRI_GMAIL_APP_PASSWORD"]))
 
-# 世界地図（world-maps リポジトリが GitHub Pages に自動公開）— 本紙に要約＋PNG＋リンクを載せる
+# 重要論文の取得元（world-maps リポジトリが GitHub Pages に自動公開）。
+# 世界地図は 2026-12-20 に本紙から外した——メールの幅では細かすぎて読めないため。
 MAPS_BASE_URL = "https://kohkidoguchi.github.io/world-maps"
-DIGEST_MAPS   = ["geo", "corp"]   # 月・木の本紙に載せる地図（地政学・企業活動）
 
 RECIPIENT_EMAILS = [addr for addr, _ in DELIVERY_ACCOUNTS]     # 表示・フィルタ用アドレス一覧
 SEND_ACCOUNTS    = {addr: pw for addr, pw in DELIVERY_ACCOUNTS}  # 返信チェック対象アカウント
@@ -731,112 +731,6 @@ def _build_indicators_html(market_data: dict, indicators_analysis: str) -> str:
     {analysis_html}
   </div>"""
 
-# ── World maps (GitHub Pages) ──────────────────────────────────────────────────
-
-MAP_TITLES = {"geo": "世界の政治・地政学マップ", "corp": "世界の企業活動マップ"}
-
-def fetch_map_summaries(keys: list | None = None) -> dict:
-    """Pages に公開された各地図の summary.json と map.png を取得。失敗した地図は黙って省く。"""
-    import requests as _req
-    out = {}
-    for k in (keys or DIGEST_MAPS):
-        try:
-            r = _req.get(f"{MAPS_BASE_URL}/{k}/summary.json", timeout=20)
-            r.raise_for_status()
-            item = {"summary": r.json(), "url": f"{MAPS_BASE_URL}/{k}/", "png": None,
-                    "png_w": None, "png_e": None}   # 全景＋（細い画面用の）西半分・東半分
-            for field, fname in (("png", "map.png"), ("png_w", "map_w.png"), ("png_e", "map_e.png")):
-                try:
-                    pr = _req.get(f"{MAPS_BASE_URL}/{k}/{fname}", timeout=30)
-                    pr.raise_for_status()
-                    if pr.headers.get("content-type", "").startswith("image/"):
-                        item[field] = pr.content
-                except Exception as e:
-                    if field == "png":
-                        print(f"  [WARN] map png {k}: {e}")
-            out[k] = item
-        except Exception as e:
-            print(f"  [WARN] map summary {k}: {e}")
-    return out
-
-def _format_maps_for_prompt(maps: dict) -> str:
-    if not maps:
-        return ""
-    lines = ["\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
-             "【世界地図（自動生成）が示していること — 記事と突き合わせて読むための材料】"]
-    g = (maps.get("geo") or {}).get("summary") or {}
-    if g:
-        lines.append(f"\n■ 政治・地政学マップ（GDELT等, 生成 {g.get('generated', '')}）")
-        # 見出しは英語のまま（GDELTの原文）。番号を振って、Claudeに日本語訳を返させる。
-        for i, e in enumerate(g.get("top_events", [])[:10], 1):
-            a1, a2 = e.get("a1"), e.get("a2")
-            arrow = f"{a1}→{a2}" if a2 and a2 != a1 else f"{a1}"
-            lines.append(f"  - [G{i}][{e.get('label', '')}] {e.get('title', '')}（{arrow}／{e.get('place', '')}／情報源{e.get('sources')}）")
-        if g.get("top_countries"):
-            cs = ", ".join(f"{c.get('name')}(注目度×{c.get('attention_ratio')})" for c in g["top_countries"][:8])
-            lines.append(f"  注目が集まる国（28日平均比）: {cs}")
-        if g.get("markets"):
-            names = [str(m.get("title") or m.get("question") or m)[:60] for m in g["markets"][:5]]
-            lines.append("  予測市場（Polymarket）: " + " / ".join(names))
-    c = (maps.get("corp") or {}).get("summary") or {}
-    if c:
-        lines.append(f"\n■ 企業活動マップ（{c.get('date', '')}, 見出し{c.get('headline_count')}件→イベント{c.get('event_count')}件）")
-        if c.get("daily_note"):
-            lines.append(f"  日次総評: {c['daily_note']}")
-        for e in c.get("top_events", [])[:10]:
-            lines.append(f"  - {e.get('title', '')}｜{e.get('actor', '')}／{e.get('action', '')}／{e.get('theme', '')}／{e.get('country', '')}／{e.get('amount') or ''}／影響{e.get('impact')}")
-        if c.get("by_action"):
-            lines.append("  種類別件数: " + ", ".join(f"{k}{v}" for k, v in list(c["by_action"].items())[:6]))
-    lines.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
-    return "\n".join(lines)
-
-def _build_maps_html(maps: dict, reading: str) -> str:
-    """地図パネル。要約の箇条書きは置かない——地図の下には、出来事のニュース本体が続く。"""
-    if not maps:
-        return ""
-    cards = ""
-    for k in DIGEST_MAPS:
-        m = maps.get(k)
-        if not m:
-            continue
-        sm = m.get("summary") or {}
-        gen = (sm.get("generated") or sm.get("date") or "")[:16].replace("T", " ")
-        url = m["url"]
-        # 画像：広い画面は全景1枚、細い画面（スマホ）は西・東の2枚を縦に積む。
-        # メディアクエリを解釈しないメールソフトでは全景だけが出る（＝従来どおり）。
-        frame = "width:100%;display:block;border-radius:6px;border:1px solid #e5e7eb;"
-        img = ""
-        if m.get("png"):
-            img = (f'<a href="{url}" class="wide"><img src="cid:map_{k}" alt="{MAP_TITLES.get(k, k)}" '
-                   f'style="{frame}"></a>')
-        if m.get("png_w") and m.get("png_e"):
-            halves = "".join(
-                f'<a href="{url}"><img src="cid:map_{k}_{side}" alt="{MAP_TITLES.get(k, k)}（{label}）" '
-                f'style="{frame}margin-bottom:6px;"></a>'
-                f'<div style="font-size:10px;color:#9ca3af;margin:-2px 0 8px;">{label}</div>'
-                for side, label in (("w", "南北アメリカ〜欧州・アフリカ"), ("e", "欧州〜アジア・太平洋")))
-            img += f'<div class="narrow" style="display:none;max-height:0;overflow:hidden;">{halves}</div>'
-        cards += f"""
-        <div style="margin:0 0 14px;">
-          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;">
-            <span style="font-size:13px;font-weight:700;color:#1a1a2e;">{MAP_TITLES.get(k, k)}</span>
-            <span style="font-size:10px;color:#9ca3af;">{gen}</span>
-          </div>
-          {img}
-          <a href="{url}" style="font-size:12px;color:#4361ee;text-decoration:none;">対話地図を開く →</a>
-        </div>"""
-    reading_html = ""
-    if reading:
-        reading_html = f'<p style="margin:12px 0 0;font-size:13px;color:#333;line-height:1.9;white-space:pre-line;">{reading}</p>'
-    return f"""
-  <div style="background:white;margin:0 0 20px;border-radius:10px;padding:18px 24px;
-              box-shadow:0 1px 5px rgba(0,0,0,0.07);">
-    <div style="font-size:10px;font-weight:700;color:#4361ee;letter-spacing:2px;
-                text-transform:uppercase;margin-bottom:12px;">🗺 地図から読む</div>
-    {cards}
-    {reading_html}
-  </div>"""
-
 # ── Nowcast（資産クラス別の評価額変動）と重要論文（world-maps / GitHub Pages）────────
 
 def fetch_side_summaries() -> dict:
@@ -920,7 +814,7 @@ def _build_papers_html(res, readings) -> str:
 # ── Claude: select + summarize ─────────────────────────────────────────────────
 
 def _build_prompt(articles: list[dict], session_label: str, edition: str, market_data: dict,
-                  recent_topics: list | None = None, maps: dict | None = None,
+                  recent_topics: list | None = None,
                   side: dict | None = None) -> str:
     slots = MORNING_SLOTS if edition == "morning" else EVENING_SLOTS
     edition_role = (
@@ -930,7 +824,6 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
     )
 
     market_block = _format_market_for_prompt(market_data)
-    maps_block = _format_maps_for_prompt(maps or {})
     papers_block  = _format_papers_for_prompt((side or {}).get('research'))
 
     if edition == "morning":
@@ -997,7 +890,7 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
 
 ※ 上記は実データ。前日比は直近の終値とその前営業日の比較（各市場の最新営業日。米国市場は日本時間の早朝に引けた分）。1ヶ月・1年は1ヶ月前・1年前との比較。
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-{recent_block}{maps_block}{papers_block}
+{recent_block}{papers_block}
 以下は{session_label}に取得した記事一覧です。カテゴリ別に整理しています。
 
 {category_sections}
@@ -1018,7 +911,6 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
 
 {{
   "indicators_analysis": "{indicators_instruction}",
-  "maps_reading": "（地図データが提示されている場合のみ）2枚の世界地図が今日示していることを4〜6文で読む。①地政学マップ：世界のどこに注目が集中し、どんな種類の出来事（衝突・協調・制裁など）が動いているか。②企業活動マップ：資本や投資がどこへ向かい、どの産業・国が主役か。③その2つと、上の定点観測・今日の記事10件との関係——地図が記事を裏づけているか、記事に出ていない動きが地図に見えるか。文体ルールに従い、耳で聞いて分かる平易な言葉で。地図データが無ければ空文字列。",
   "articles": [
     {{
       "index": <元の番号（整数）>,
@@ -1051,10 +943,10 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
 """
 
 def select_and_summarize(articles: list[dict], session_label: str, edition: str, market_data: dict,
-                         recent_topics: list | None = None, maps: dict | None = None,
+                         recent_topics: list | None = None,
                          side: dict | None = None) -> dict:
     client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-    prompt = _build_prompt(articles[:MAX_TO_CLAUDE], session_label, edition, market_data, recent_topics, maps, side)
+    prompt = _build_prompt(articles[:MAX_TO_CLAUDE], session_label, edition, market_data, recent_topics, side)
 
     message = client.messages.create(
         model="claude-sonnet-4-6",
@@ -1071,14 +963,13 @@ def select_and_summarize(articles: list[dict], session_label: str, edition: str,
 # ── HTML Email Builder ─────────────────────────────────────────────────────────
 
 def build_html(digest: dict, articles: list[dict], session_label: str, market_data: dict,
-               maps: dict | None = None, side: dict | None = None) -> str:
+               side: dict | None = None) -> str:
     now_str = datetime.now().strftime("%Y年%m月%d日 %H:%M")
     article_map = {i + 1: a for i, a in enumerate(articles)}
 
     # 冒頭＝定点観測（その日の変化＋なぜ動いたか）。統計期末からの累積 Nowcast は 2026-09-29 に廃止。
     side = side or {}
     indicators_panel = _build_indicators_html(market_data, digest.get("indicators_analysis", ""))
-    maps_panel = _build_maps_html(maps or {}, digest.get("maps_reading", ""))
     papers_panel = _build_papers_html(side.get("research"), digest.get("papers", []))
 
     def stars(n) -> str:
@@ -1188,10 +1079,7 @@ def build_html(digest: dict, articles: list[dict], session_label: str, market_da
   <!-- 定点観測（きょうの変化・なぜ動いたか・人口動態） -->
   {indicators_panel}
 
-  <!-- 地図から読む -->
-  {maps_panel}
-
-  <!-- 地図の下に、出来事のニュース（構造 → その表出） -->
+  <!-- 出来事のニュース（構造 → その表出） -->
   {event_cards}
 
   <!-- 俯瞰して読む：出来事を持たない解説記事 -->
@@ -1255,10 +1143,6 @@ def build_tts_script(digest: dict, label: str, headline: str) -> str:
     indicators = digest.get("indicators_analysis", "")
     if indicators:
         parts.append("まず、定点観測。きょうの市場の変化と、なぜ動いたか。" + indicators)
-
-    maps_reading = digest.get("maps_reading", "")
-    if maps_reading:
-        parts.append("次に、世界地図から。" + maps_reading)
 
     all_items = digest.get("articles", [])
     ev = [x for x in all_items if (x.get("surface") or x.get("what_happened"))]
@@ -1376,8 +1260,6 @@ def run_digest(edition: str, force: bool = False):
     print(f"  Market data: {len(market_data)} indicators")
 
     # 1b. Fetch world-map summaries + screenshots from GitHub Pages (optional)
-    maps = fetch_map_summaries()
-    print(f"  Maps available: {list(maps.keys()) or 'none'}")
     side = fetch_side_summaries()
     print(f"  Side data: {list(side.keys()) or 'none'}")
 
@@ -1420,15 +1302,11 @@ def run_digest(edition: str, force: bool = False):
     recent_topics = _load_recent_topics()
     session_label = f"{datetime.now().strftime('%Y-%m-%d')} {label}"
     print(f"  Sending {min(len(new_articles), MAX_TO_CLAUDE)} articles to Claude...")
-    digest = select_and_summarize(new_articles, session_label, edition, market_data, recent_topics, maps, side)
+    digest = select_and_summarize(new_articles, session_label, edition, market_data, recent_topics, side)
 
     # 7. Build HTML
-    html = build_html(digest, new_articles, label, market_data, maps, side)
+    html = build_html(digest, new_articles, label, market_data, side)
     inline_images = []
-    for k, m in maps.items():
-        for cid, field in ((f"map_{k}", "png"), (f"map_{k}_w", "png_w"), (f"map_{k}_e", "png_e")):
-            if m.get(field):
-                inline_images.append((cid, m[field]))
     if DRY_RUN:
         out = Path(os.environ.get("DIGEST_PREVIEW", "digest_preview.html"))
         out.write_text(html, encoding="utf-8")
