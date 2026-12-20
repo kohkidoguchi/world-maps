@@ -38,12 +38,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      SECRETS_READY: ${{ secrets.GMAIL_ADDRESS != '' && secrets.GMAIL_APP_PASSWORD != '' && secrets.ANTHROPIC_API_KEY != '' }}
+      SECRETS_READY: ${{ secrets.GMAIL_ADDRESS != '' && secrets.GMAIL_APP_PASSWORD != '' && secrets.OPENAI_API_KEY != '' }}
     steps:
       - name: Secrets check
         run: |
           if [ "$SECRETS_READY" != "true" ]; then
-            echo "::warning::GMAIL_ADDRESS / GMAIL_APP_PASSWORD / ANTHROPIC_API_KEY が未設定のためスキップ（Settings > Secrets に登録すると動き始めます）"
+            echo "::warning::GMAIL_ADDRESS / GMAIL_APP_PASSWORD / OPENAI_API_KEY が未設定のためスキップ（Settings > Secrets に登録すると動き始めます）"
           fi
       - uses: actions/checkout@v4
         if: env.SECRETS_READY == 'true'
@@ -94,5 +94,6 @@ jobs:
           USER_PROFILE: ${{ secrets.USER_PROFILE }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
           DIGEST_ONLY: ${{ inputs.only }}
         run: cd news_digest && python digest.py ${{ steps.mode.outputs.flag }}

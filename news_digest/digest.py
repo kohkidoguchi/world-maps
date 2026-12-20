@@ -49,7 +49,8 @@ if sys.platform == "win32":
 SENDER_EMAIL     = os.environ.get("GMAIL_ADDRESS", "")
 GMAIL_APP_PASS   = os.environ.get("GMAIL_APP_PASSWORD", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-OPENAI_API_KEY   = os.environ.get("OPENAI_API_KEY", "")  # 音声読み上げ用（無ければ音声添付をスキップ）
+OPENAI_API_KEY   = os.environ.get("OPENAI_API_KEY", "")  # 本紙の考察・構造化はこちら（OpenAI）で行う
+OPENAI_MODEL     = os.environ.get("OPENAI_MODEL", "gpt-6.3-astra")
 
 # 配信は「自己完結アカウント」方式：各アドレスが自分自身へ配信し、返信も自分で受ける。
 # 英語日記アプリと同じ設計。2人目（dunsri）はアプリパスワードが設定されている時だけ有効。
@@ -58,20 +59,8 @@ DELIVERY_ACCOUNTS = [(SENDER_EMAIL, GMAIL_APP_PASS)]           # (アドレス, 
 if os.environ.get("DUNSRI_GMAIL_APP_PASSWORD"):
     DELIVERY_ACCOUNTS.append((_DUNSRI_ADDRESS, os.environ["DUNSRI_GMAIL_APP_PASSWORD"]))
 
-# 重要論文の取得元（world-maps リポジトリが GitHub Pages に自動公開）。
-# 世界地図は 2026-12-20 に本紙から外した——メールの幅では細かすぎて読めないため。
-MAPS_BASE_URL = "https://kohkidoguchi.github.io/world-maps"
-
 RECIPIENT_EMAILS = [addr for addr, _ in DELIVERY_ACCOUNTS]     # 表示・フィルタ用アドレス一覧
 SEND_ACCOUNTS    = {addr: pw for addr, pw in DELIVERY_ACCOUNTS}  # 返信チェック対象アカウント
-
-# ── Text-to-Speech (音声読み上げ) ───────────────────────────────────────────────
-TTS_MODEL = "tts-1"   # OpenAI TTS。より高品質なら "tts-1-hd"
-TTS_VOICE = "nova"    # alloy / echo / fable / onyx / nova / shimmer
-TTS_FORMAT = "aac"    # aac（小容量・iOS/Mac再生可） / mp3（最も汎用だが大きい）
-TTS_CHAR_LIMIT = 3800 # 1リクエストあたりの文字数上限（APIは4096字まで）
-# 形式 → (拡張子, MIMEサブタイプ)。ADTS/mp3はフレーム自己完結なのでバイト連結で再生可。
-_TTS_EXT = {"mp3": ("mp3", "mpeg"), "aac": ("aac", "aac"), "wav": ("wav", "x-wav")}
 
 CACHE_FILE           = Path(__file__).parent / "seen_articles.json"
 RECENT_TOPICS_FILE   = Path(__file__).parent / "recent_topics.json"
@@ -86,9 +75,8 @@ MAX_REPLIES_PER_RUN  = 5   # 1回の実行で回答する返信の上限（ジ�
 DRY_RUN = "--dry-run" in sys.argv   # 送信せずHTMLをファイルに書き出す（検証用）
 MAX_PER_FEED         = 8    # articles fetched per feed（更新の速いフィードから新着を多めに拾う）
 FRESH_DAYS           = 3    # この日数より古い記事は候補から外す（毎日配信：新着中心、週末明けも拾える幅）
-MAX_TO_CLAUDE        = 120  # cap sent to Claude（全カテゴリを含める）
-ARTICLES_IN_DIGEST   = 10   # 取り上げるニュース件数（半分の長さの解説＋星の影響度つき）
-PAPERS_IN_DIGEST     = 2    # 重要論文は候補から1〜2本だけ載せる（候補の羅列はしない）
+MAX_TO_CLAUDE        = 120  # 生成モデルに渡す記事数の上限（全カテゴリを含める）
+ARTICLES_IN_DIGEST   = 10   # 取り上げるニュース件数（★の影響度つき）
 
 # ── RSS Feeds ──────────────────────────────────────────────────────────────────
 
@@ -300,33 +288,16 @@ def fetch_articles() -> list[dict]:
 # change_mode "pp": show raw point change (for yields/rates)
 # change_mode "pct": show % change
 MARKET_SPECS = [
-    # 経済・資本
-    ("^TNX",     "米10年債利回り",  "%",       "経済・資本",   "pp"),
-    ("JP10Y",    "日本10年債利回り", "%",       "経済・資本",   "pp"),   # MOF（公式CSV）
-    ("DE10Y",    "独10年債利回り",   "%",       "経済・資本",   "pp"),   # ドイツ連銀（ユーロ圏の基準金利）
-    ("^GSPC",    "S&P 500",         "pt",      "経済・資本",   "pct"),
-    ("^N225",    "日経225",          "pt",      "経済・資本",   "pct"),
-    ("^STOXX",   "欧州 STOXX 600",  "pt",      "経済・資本",   "pct"),
-    ("^HSI",     "香港ハンセン",     "pt",      "経済・資本",   "pct"),
-    ("EEM",      "新興国株",         "$",       "経済・資本",   "pct"),
-    ("JPY=X",    "ドル円",           "¥",       "経済・資本",   "pct"),
-    # 地政学・資源
-    ("DX-Y.NYB", "ドル指数 (DXY)",  "pt",      "地政学・資源", "pct"),
-    ("BZ=F",     "原油 (Brent)",    "$/bbl",   "地政学・資源", "pct"),
-    ("NG=F",     "天然ガス",         "$/MMBtu", "地政学・資源", "pct"),
-    ("HG=F",     "銅",               "$/lb",    "地政学・資源", "pct"),
-    ("GC=F",     "金",               "$/oz",    "地政学・資源", "pct"),
-    # 不動産・信用・暗号資産（国債・株・通貨・資源で拾えていない資産クラス）
-    ("VNQ",      "米REIT",          "$",       "不動産・信用・暗号資産", "pct"),
-    ("1343.T",   "東証REIT指数",     "¥",       "不動産・信用・暗号資産", "pct"),
-    ("HYG",      "米ハイイールド債",  "$",       "不動産・信用・暗号資産", "pct"),
-    ("BTC-USD",  "ビットコイン",      "$",       "不動産・信用・暗号資産", "pct"),
-    # 技術
-    ("^SOX",     "SOX半導体指数",    "pt",      "技術",        "pct"),
-    ("^IXIC",    "ナスダック総合",   "pt",      "技術",        "pct"),
-    # 国家・リスク（政策/地政学の不確実性を市場が織り込む度合い）
-    ("^VIX",     "VIX (株式の不安)", "pt",      "国家・リスク", "pct"),
-    ("^MOVE",    "MOVE (債券の不安)","pt",      "国家・リスク", "pct"),
+    # 2026-12-20：項目を絞った。1つの数字が1つの「世界の軸」を代表するものだけを残す。
+    # 金利（世界の基準・日本の転換）／株（世界・日本）／通貨／資源／安全資産／リスク。
+    ("^TNX",     "米10年債利回り",  "%",     "金利",   "pp"),
+    ("JP10Y",    "日本10年債利回り", "%",     "金利",   "pp"),   # MOF（公式CSV）
+    ("^GSPC",    "S&P 500",         "pt",    "株式",   "pct"),
+    ("^N225",    "日経225",          "pt",    "株式",   "pct"),
+    ("JPY=X",    "ドル円",           "¥",     "通貨",   "pct"),
+    ("BZ=F",     "原油 (Brent)",    "$/bbl", "資源",   "pct"),
+    ("GC=F",     "金",               "$/oz",  "資源",   "pct"),
+    ("^VIX",     "VIX (株式の不安)", "pt",    "リスク", "pct"),
 ]
 
 # ── 構造統計（人口など年次更新の参照値）─────────────────────────────────────────
@@ -337,12 +308,8 @@ STRUCTURAL_STATS = [
      "asof": "2024", "source": "国連"},
     {"category": "人口・動態", "name": "日本 合計特殊出生率", "value": "1.20", "prev": "1.26",
      "asof": "2023", "source": "厚労省"},
-    {"category": "人口・動態", "name": "米 合計特殊出生率", "value": "1.62", "prev": "1.67",
-     "asof": "2023", "source": "CDC"},
     {"category": "人口・動態", "name": "米 純国際移民", "value": "+280万人", "prev": "+230万人",
      "asof": "FY2024", "source": "Census(推計)"},
-    {"category": "人口・動態", "name": "EU 純移民", "value": "+170万人", "prev": "+270万人",
-     "asof": "2023", "source": "Eurostat(推計)"},
 ]
 
 # ── 国債利回り（Yahoo は米国債しか持たないので、各国の公式ソースから取る）──────────
@@ -733,89 +700,11 @@ def _build_indicators_html(market_data: dict, indicators_analysis: str) -> str:
 
 # ── Nowcast（資産クラス別の評価額変動）と重要論文（world-maps / GitHub Pages）────────
 
-def fetch_side_summaries() -> dict:
-    """research（重要論文: summary.json）を取得。
-    capital（統計期末からの累積 Nowcast）は 2026-09-29 に本紙から外した——冒頭の定点観測が
-    その日の変化を見せる役割を担い、末尾の累積表は読まれていなかったため。"""
-    import requests as _req
-    out = {}
-    for k, png_name in (("research", None),):
-        try:
-            r = _req.get(f"{MAPS_BASE_URL}/{k}/summary.json", timeout=20)
-            r.raise_for_status()
-            item = {"summary": r.json(), "url": f"{MAPS_BASE_URL}/{k}/", "png": None}
-            if png_name:
-                try:
-                    pr = _req.get(f"{MAPS_BASE_URL}/{k}/{png_name}", timeout=30)
-                    pr.raise_for_status()
-                    if pr.headers.get("content-type", "").startswith("image/"):
-                        item["png"] = pr.content
-                except Exception as e:
-                    print(f"  [WARN] {k} png: {e}")
-            out[k] = item
-        except Exception as e:
-            print(f"  [WARN] {k} summary: {e}")
-    return out
-
-def _format_papers_for_prompt(res) -> str:
-    sm = (res or {}).get("summary") or {}
-    papers = sm.get("top_papers") or []
-    if not papers:
-        return ""
-    lines = ["\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
-             "【直近30日の重要論文（OpenAlex、分野正規化被引用 FWCI 順・学術誌掲載のみ）】"]
-    for i, p in enumerate(papers, 1):
-        lines.append(f"  [P{i}] {p.get('title')}｜{p.get('field')}／{p.get('topic')}｜{p.get('source')}｜{p.get('first_author')}（{p.get('institution')}, {p.get('country')}）｜{p.get('date')}｜FWCI {p.get('fwci')}・被引用 {p.get('cited')}")
-    lines.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
-    return "\n".join(lines)
-
-def _build_papers_html(res, readings) -> str:
-    sm = (res or {}).get("summary") or {}
-    papers = sm.get("top_papers") or []
-    if not papers:
-        return ""
-    # Claude が選んだ 1〜2 本だけ載せる（候補8本を並べない）
-    picked = []
-    for r in (readings or []):
-        if not isinstance(r, dict):
-            continue
-        key = str(r.get("id", "")).upper().lstrip("P")
-        if key.isdigit() and 1 <= int(key) <= len(papers):
-            picked.append((papers[int(key) - 1], r))
-        if len(picked) >= PAPERS_IN_DIGEST:
-            break
-    if not picked:                       # 返ってこなかった時は上位から
-        picked = [(p, {}) for p in papers[:PAPERS_IN_DIGEST]]
-    items = ""
-    for p, r in picked:
-        title_ja = r.get("title_ja") or p.get("title") or ""
-        gist = r.get("gist") or ""
-        meta = f"{p.get('field') or ''} · {p.get('source') or ''} · {p.get('institution') or ''}（{p.get('country') or ''}）· {p.get('date','')}"
-        gist_html = f'<p style="margin:4px 0 0;font-size:12px;color:#555;line-height:1.7;">{htmllib.escape(gist)}</p>' if gist else ""
-        items += f"""
-        <div style="padding:10px 0;border-bottom:1px solid #eee;">
-          <div style="font-size:10px;color:#999;margin-bottom:2px;">{htmllib.escape(meta)}</div>
-          <a href="{p.get('url','#')}" style="font-size:14px;font-weight:600;color:#1a1a2e;text-decoration:none;line-height:1.4;">{htmllib.escape(str(title_ja))}</a>
-          <div style="font-size:11px;color:#777;margin-top:2px;">{htmllib.escape(str(p.get('title') or ''))}</div>
-          {gist_html}
-          <div style="font-size:10px;color:#9ca3af;margin-top:3px;">FWCI {p.get('fwci')}（分野平均の{p.get('fwci')}倍の被引用）· 被引用 {p.get('cited')}</div>
-        </div>"""
-    url = (res or {}).get("url", "#")
-    return f"""
-  <div style="background:white;margin:8px 0 20px;border-radius:10px;padding:8px 24px 16px;
-              box-shadow:0 1px 5px rgba(0,0,0,0.07);">
-    <div style="font-size:11px;font-weight:700;color:#0f766e;letter-spacing:2px;text-transform:uppercase;padding:14px 0 4px;">
-      📄 直近の重要論文
-    </div>
-    <div style="font-size:11px;color:#888;margin-bottom:4px;">直近30日の候補から、特に重要なものを厳選　<a href="{url}" style="color:#4361ee;text-decoration:none;">研究マップを開く →</a></div>
-    {items}
-  </div>"""
-
-# ── Claude: select + summarize ─────────────────────────────────────────────────
+# ── 考察・構造化（OpenAI）─────────────────────────────────────────────────────
 
 def _build_prompt(articles: list[dict], session_label: str, edition: str, market_data: dict,
                   recent_topics: list | None = None,
-                  side: dict | None = None) -> str:
+                  ) -> str:
     slots = MORNING_SLOTS if edition == "morning" else EVENING_SLOTS
     edition_role = (
         "【朝刊の役割】今日何が動くかを掴み、仕事・判断の材料を提供する。ビジネス・政治寄りの視点で。"
@@ -824,7 +713,6 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
     )
 
     market_block = _format_market_for_prompt(market_data)
-    papers_block  = _format_papers_for_prompt((side or {}).get('research'))
 
     if edition == "morning":
         indicators_instruction = (
@@ -890,7 +778,7 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
 
 ※ 上記は実データ。前日比は直近の終値とその前営業日の比較（各市場の最新営業日。米国市場は日本時間の早朝に引けた分）。1ヶ月・1年は1ヶ月前・1年前との比較。
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-{recent_block}{papers_block}
+{recent_block}
 以下は{session_label}に取得した記事一覧です。カテゴリ別に整理しています。
 
 {category_sections}
@@ -899,11 +787,11 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 【文体ルール（全ての日本語テキストに適用・最優先）】
-このメールは音声でも読み上げられる。だから『耳で一度聞いただけで理解できる』ことを最優先にする。
+『一度読んだだけで、頭に残る』ことを最優先にする（声に出して読んでも自然な文であること）。
 - 一文を短く。目安40〜60字で区切り、一文に情報を詰め込みすぎない。
 - 硬い漢語調・書き言葉ではなく、日常の話し言葉に近い自然な言い回しを選ぶ（例：「〜を余儀なくされた」→「〜せざるを得なくなった」、「示唆している」→「という見方が出ている／〜かもしれない」）。
 - 専門用語やカタカナ語を使うときは、その直後に一言でやさしく言い換える（例：「利回り、つまりお金を貸したときの利息の割合が…」）。
-- 目で見て初めて分かる書き方（記号の羅列、括弧の入れ子、「A/B」のスラッシュ）は避け、耳で追える語順にする。
+- 目で見て初めて分かる書き方（記号の羅列、括弧の入れ子、「A/B」のスラッシュ）は避け、前から順に読める語順にする。
 - ただし、やさしくしても内容の深さ・分析の鋭さ・事実の正確さは一切落とさない。難しいことを、易しい言葉で、正確に伝える。
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -924,9 +812,6 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
       "reading": "【kind=essay のときのみ・event では空文字列】その論考の中身を一本で書く。何を論じ、どんな論拠で、どこが新しいのか（または見落とされがちな点は何か）。今日の出来事群を俯瞰した解釈として読めるようにする。『権力は腐敗する』式の何にでも当てはまる抽象論は禁止。220〜280字。"
     }}
   ],
-  "papers": [
-    {{"id": "P1", "title_ja": "論文タイトルの日本語訳（簡潔に）", "gist": "この研究が何を明らかにし、なぜ重要なのかを1〜2文・80字程度で。専門用語は言い換える。"}}
-  ],
   "headline_word": "今日の主要ニュース10件が束になって示す『世界の今の状態』を、コンセプチュアルに15文字以内で表現する。具体的な固有名詞や出来事を列挙するのではなく、それらを貫く本質的なテーマやダイナミクスを一言で捉えること。抽象的すぎず、具体的すぎず、読んだ人が『なるほど、そういう時代か』と感じられる表現。例：「秩序の再編と問い直し」「加速する断絶と模索」「実利主義が席巻する世界」など"
 }}
 
@@ -935,42 +820,110 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
 ※「国内」は日本国内を指す。
 ※【重複の禁止・厳守】同じ出来事・発表は、10件の中に1件だけ。複数のソースが報じていれば最も詳細な1件を選ぶ。別角度・別側面でも同じ出来事なら2件にしない（例：首脳会談の合意そのものと、同じ会談を扱う別記事）。選び終えたら10件を見直し、同じ出来事を指しているものが無いか必ず確認すること。
 ※【時事ニュース優先・重要】取り上げる10件は、原則として最近実際に起きた出来事・発表・動き（＝時事ニュース）を選ぶこと。トレンド解説記事は、選んだ時事ニュースの背景・構造を説明する材料として reading に活用するのが基本。それ自体が際立って優れた論考で単体で取り上げる価値がある場合に限り essay として選んでよい。**kind=essay は10件中2件まで（厳守）。残り8件以上は必ず event にする。**速報の羅列ではなく、構造的な意味を持つ出来事を優先する。もしあるカテゴリのプールに時事性のある記事が乏しい場合は、その中で最も『出来事性』の高いものを選ぶ。
-※【重要論文・厳守】提示された論文 [P1]..[Pn] のうち、**最も重要な1〜2本だけ**を選び、papers 配列に id・title_ja・gist を返すこと（候補を全部返さない。論文が提示されていなければ空配列）。選ぶ基準は「その分野の理解や実務を実際に動かしうるか」。gist は「何を明らかにしたか」と「なぜ重要か」を平易に。
 ※【記事の組み立て・厳守】kind=event は **structure（構造的原因）→ surface（その表出としての出来事）** の2段で書き、reading は空文字列にする。読者は structure を読んでから surface を読むので、surface だけを読んでも意味が通る必要はない代わりに、structure → surface が「こういう土壌があった、ゆえにこの形で表に出た」と一本の線でつながっていること。structure に今回の出来事の詳細を書かない／surface に評価・見通しを書かない。
 ※【kind=essay】structure と surface を空文字列にし、reading に一本で書く——essay は全体が解釈なので、事実と解釈に割る意味がない。essay は「個々の出来事を俯瞰して解釈したもの」として置かれる。科学の発見を報じた記事は event（構造＝その分野で積み上がっていた問い／表出＝今回示された結果）、哲学・批評・思想の論考は essay。
 ※【テーマ分散・厳守】10件は互いに異なる主題で構成すること。同一号の中で同じ主題の記事を偏って選ばない（例：AI・生成AIばかり、同じ紛争ばかり、にしない）。同種の候補しかない場合のみ重複を許容する。
 ※「投資家として」「コンサルタントとして」「政治家として」のような、特定の立場に立った示唆・アドバイスは書かないこと。あくまで事象そのものの構造と含意を描くこと。
 """
 
+# 本紙の「考察・構造化」は OpenAI に任せる（2026-12-20 の指示）。
+# 記事の収集・選別の材料づくり・配信はこれまでどおりこちら側の仕組み。
+DIGEST_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["indicators_analysis", "articles", "headline_word"],
+    "properties": {
+        "indicators_analysis": {"type": "string"},
+        "headline_word": {"type": "string"},
+        "articles": {
+            "type": "array",
+            "items": {
+                "type": "object", "additionalProperties": False,
+                "required": ["index", "category", "title_ja", "impact", "unique_point",
+                             "kind", "structure", "surface", "reading"],
+                "properties": {
+                    "index": {"type": "integer"},
+                    "category": {"type": "string"},
+                    "title_ja": {"type": "string"},
+                    "impact": {"type": "integer"},
+                    "unique_point": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["event", "essay"]},
+                    "structure": {"type": "string"},
+                    "surface": {"type": "string"},
+                    "reading": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+def _openai_json(prompt: str, schema: dict, name: str) -> dict:
+    """OpenAI に考察・構造化を任せ、JSON で受け取る。失敗は握りつぶさず例外にする。"""
+    import requests as _req
+    if not OPENAI_API_KEY:
+        raise RuntimeError("OPENAI_API_KEY が未設定です（本紙の考察・構造化は OpenAI で行います）")
+    r = _req.post(
+        "https://api.openai.com/v1/chat/completions",
+        headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
+        json={
+            "model": OPENAI_MODEL,
+            "messages": [{"role": "user", "content": prompt}],
+            "response_format": {"type": "json_schema",
+                                "json_schema": {"name": name, "strict": True, "schema": schema}},
+        },
+        timeout=900,
+    )
+    if r.status_code != 200:
+        raise RuntimeError(f"OpenAI {r.status_code}: {r.text[:300]}")
+    body = r.json()
+    u = body.get("usage") or {}
+    print(f"  OpenAI {OPENAI_MODEL}: in={u.get('prompt_tokens')} out={u.get('completion_tokens')}")
+    raw = body["choices"][0]["message"]["content"]
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:                      # strict でも念のため
+        m = re.search(r"\{[\s\S]+\}", raw)
+        if not m:
+            raise ValueError(f"No JSON found in OpenAI response:\n{raw[:300]}")
+        return json.loads(m.group())
+
+FUTURE_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["articles", "future_snapshot", "headline_word"],
+    "properties": {
+        "future_snapshot": {"type": "string"},
+        "headline_word": {"type": "string"},
+        "articles": {
+            "type": "array",
+            "items": {
+                "type": "object", "additionalProperties": False,
+                "required": ["index", "title_ja", "spark", "summary_ja", "implication"],
+                "properties": {
+                    "index": {"type": "integer"},
+                    "title_ja": {"type": "string"},
+                    "spark": {"type": "string"},
+                    "summary_ja": {"type": "string"},
+                    "implication": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
 def select_and_summarize(articles: list[dict], session_label: str, edition: str, market_data: dict,
                          recent_topics: list | None = None,
-                         side: dict | None = None) -> dict:
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-    prompt = _build_prompt(articles[:MAX_TO_CLAUDE], session_label, edition, market_data, recent_topics, side)
-
-    message = client.messages.create(
-        model="claude-sonnet-4-6",
-        max_tokens=16000,
-        messages=[{"role": "user", "content": prompt}],
-    )
-
-    raw = message.content[0].text
-    json_match = re.search(r"\{[\s\S]+\}", raw)
-    if not json_match:
-        raise ValueError(f"No JSON found in Claude response:\n{raw[:300]}")
-    return json.loads(json_match.group())
+                         ) -> dict:
+    prompt = _build_prompt(articles[:MAX_TO_CLAUDE], session_label, edition, market_data, recent_topics)
+    return _openai_json(prompt, DIGEST_SCHEMA, "digest")
 
 # ── HTML Email Builder ─────────────────────────────────────────────────────────
 
 def build_html(digest: dict, articles: list[dict], session_label: str, market_data: dict,
-               side: dict | None = None) -> str:
+               ) -> str:
     now_str = datetime.now().strftime("%Y年%m月%d日 %H:%M")
     article_map = {i + 1: a for i, a in enumerate(articles)}
 
     # 冒頭＝定点観測（その日の変化＋なぜ動いたか）。統計期末からの累積 Nowcast は 2026-09-29 に廃止。
-    side = side or {}
     indicators_panel = _build_indicators_html(market_data, digest.get("indicators_analysis", ""))
-    papers_panel = _build_papers_html(side.get("research"), digest.get("papers", []))
 
     def stars(n) -> str:
         try:
@@ -1085,9 +1038,6 @@ def build_html(digest: dict, articles: list[dict], session_label: str, market_da
   <!-- 俯瞰して読む：出来事を持たない解説記事 -->
   {essay_cards}
 
-  <!-- 直近の重要論文 -->
-  {papers_panel}
-
   <!-- Reply invitation -->
   <div style="background:#1a1a2e;color:#e2e6f3;padding:18px 24px;border-radius:10px;margin:4px 0 20px;">
     <div style="font-size:12px;font-weight:700;letter-spacing:1px;margin-bottom:6px;color:#7c86b5;">
@@ -1107,93 +1057,6 @@ def build_html(digest: dict, articles: list[dict], session_label: str, market_da
 </div>
 </body>
 </html>"""
-
-# ── Text-to-Speech (音声読み上げ) ───────────────────────────────────────────────
-
-def _clean_for_tts(text: str) -> str:
-    """読み上げ向けに整形。【①…】等のマーカーは読むと不自然なので句点に置換。"""
-    text = re.sub(r"【[^】]*】", "。", text)
-    text = re.sub(r"[🔑📚🌍🚀✨🔭]", "", text)
-    text = re.sub(r"[ 　]*。[ 　]*", "。", text)   # 句点まわりの空白を除去
-    text = re.sub(r"。{2,}", "。", text)            # 連続する句点を1つに
-    text = re.sub(r"\n{2,}", "\n", text)
-    return text.strip()
-
-def _chunk_text(text: str, limit: int = TTS_CHAR_LIMIT) -> list[str]:
-    """文の境界で limit 文字以下のチャンクに分割（TTS APIの1回あたり上限対策）。"""
-    sentences = re.split(r"(?<=[。！？\n])", text)
-    chunks, cur = [], ""
-    for s in sentences:
-        while len(s) > limit:                 # 1文が上限を超える稀なケース
-            if cur:
-                chunks.append(cur); cur = ""
-            chunks.append(s[:limit]); s = s[limit:]
-        if len(cur) + len(s) > limit:
-            chunks.append(cur); cur = ""
-        cur += s
-    if cur:
-        chunks.append(cur)
-    return chunks
-
-def build_tts_script(digest: dict, label: str, headline: str) -> str:
-    """配信内容から読み上げ用の台本テキストを組み立てる。"""
-    date = datetime.now().strftime("%m月%d日")
-    parts = [f"{date}の{label}です。今日のキーワードは、{headline}。"]
-
-    indicators = digest.get("indicators_analysis", "")
-    if indicators:
-        parts.append("まず、定点観測。きょうの市場の変化と、なぜ動いたか。" + indicators)
-
-    all_items = digest.get("articles", [])
-    ev = [x for x in all_items if (x.get("surface") or x.get("what_happened"))]
-    es = [x for x in all_items if x not in ev]
-    if ev:
-        parts.append(f"ここからは、今日の主要な出来事{len(ev)}件です。")
-        for i, item in enumerate(ev, 1):
-            impact = item.get("impact")
-            impact_str = f"影響度は5段階中の{int(impact)}。" if impact else ""
-            surface = item.get("surface") or item.get("what_happened", "")
-            structure = item.get("structure") or item.get("reading", "")
-            parts.append(
-                f"{i}件目。{item.get('title_ja','')}。{impact_str}"
-                f"{item.get('unique_point','')} 構造。{structure} 表出した出来事。{surface}"
-            )
-    if es:
-        parts.append("ここからは、出来事を俯瞰して読む解説です。")
-        for item in es:
-            body = item.get("reading") or item.get("summary_ja", "")
-            parts.append(f"{item.get('title_ja','')}。{item.get('unique_point','')} {body}")
-
-    papers = digest.get("papers", [])
-    if papers:
-        parts.append("続いて、直近の重要な論文です。")
-        for pp in papers[:PAPERS_IN_DIGEST]:
-            if pp.get("title_ja"):
-                parts.append(f"{pp.get('title_ja')}。{pp.get('gist','')}")
-
-    parts.append("以上、本日のダイジェストでした。")
-    return _clean_for_tts("\n\n".join(parts))
-
-def synthesize_audio(text: str) -> bytes | None:
-    """OpenAI TTSでmp3を生成。APIキーが無い/失敗時は None を返す。"""
-    if not OPENAI_API_KEY:
-        return None
-    import requests as _req
-    audio = b""
-    for chunk in _chunk_text(text):
-        if not chunk.strip():
-            continue
-        r = _req.post(
-            "https://api.openai.com/v1/audio/speech",
-            headers={"Authorization": f"Bearer {OPENAI_API_KEY}",
-                     "Content-Type": "application/json"},
-            json={"model": TTS_MODEL, "voice": TTS_VOICE,
-                  "input": chunk, "response_format": TTS_FORMAT},
-            timeout=120,
-        )
-        r.raise_for_status()
-        audio += r.content
-    return audio or None
 
 # ── Email Sender ───────────────────────────────────────────────────────────────
 
@@ -1260,8 +1123,6 @@ def run_digest(edition: str, force: bool = False):
     print(f"  Market data: {len(market_data)} indicators")
 
     # 1b. Fetch world-map summaries + screenshots from GitHub Pages (optional)
-    side = fetch_side_summaries()
-    print(f"  Side data: {list(side.keys()) or 'none'}")
 
     # 2. Load seen-article cache
     cache = _load_cache()
@@ -1298,14 +1159,14 @@ def run_digest(edition: str, force: bool = False):
             cache[_title_id(a["title"])]   = now_iso
         _save_cache(cache)
 
-    # 6. Ask Claude to select & summarize (avoid repeating recent themes)
+    # 6. 選別と考察・構造化は OpenAI に任せる（直近号の焼き直しは避けさせる）
     recent_topics = _load_recent_topics()
     session_label = f"{datetime.now().strftime('%Y-%m-%d')} {label}"
-    print(f"  Sending {min(len(new_articles), MAX_TO_CLAUDE)} articles to Claude...")
-    digest = select_and_summarize(new_articles, session_label, edition, market_data, recent_topics, side)
+    print(f"  Sending {min(len(new_articles), MAX_TO_CLAUDE)} articles to OpenAI...")
+    digest = select_and_summarize(new_articles, session_label, edition, market_data, recent_topics)
 
     # 7. Build HTML
-    html = build_html(digest, new_articles, label, market_data, side)
+    html = build_html(digest, new_articles, label, market_data)
     inline_images = []
     if DRY_RUN:
         out = Path(os.environ.get("DIGEST_PREVIEW", "digest_preview.html"))
@@ -1313,23 +1174,9 @@ def run_digest(edition: str, force: bool = False):
         print(f"  [dry-run] wrote {out} - not sent")
         return
 
-    # 8. Generate audio narration (optional — skipped gracefully if no OpenAI key)
+    # 8. Send email（音声の読み上げ添付は 2026-12-20 に廃止）
     headline = digest.get("headline_word", "")
-    attachments = None
-    if OPENAI_API_KEY:
-        try:
-            print("  Synthesizing audio narration...")
-            script = build_tts_script(digest, label, headline)
-            audio = synthesize_audio(script)
-            if audio:
-                ext, subtype = _TTS_EXT.get(TTS_FORMAT, ("mp3", "mpeg"))
-                fname = f"digest_{datetime.now().strftime('%Y%m%d')}_{edition}.{ext}"
-                attachments = [(fname, audio, subtype)]
-                print(f"  Audio ready: {len(audio)//1024} KB ({TTS_FORMAT})")
-        except Exception as e:
-            print(f"  [WARN] TTS failed, sending without audio: {e}")
-
-    # 9. Send email — 各アカウントへ「自分から自分へ」配信
+    attachments = None                 # 各アカウントへ「自分から自分へ」配信
     subject = f"[Digest {label}] {datetime.now().strftime('%m/%d')} — {headline}"
     only = os.environ.get("DIGEST_ONLY", "").lower()   # テスト用：特定アカウントだけに送る
     sent_any = False
@@ -1538,19 +1385,8 @@ def run_future_digest(force: bool = False):
         cache[_title_id(a["title"])] = now_iso
     _save_cache(cache)
 
-    # 5. Ask Claude to curate & summarize
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-    prompt = _build_future_prompt(new_articles[:MAX_TO_CLAUDE])
-    message = client.messages.create(
-        model="claude-sonnet-4-6",
-        max_tokens=8192,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    raw = message.content[0].text
-    json_match = re.search(r"\{[\s\S]+\}", raw)
-    if not json_match:
-        raise ValueError(f"No JSON in response: {raw[:300]}")
-    digest = json.loads(json_match.group())
+    # 5. 選別と読み解きは OpenAI に任せる（本紙と同じ方針）
+    digest = _openai_json(_build_future_prompt(new_articles[:MAX_TO_CLAUDE]), FUTURE_SCHEMA, "frontier")
 
     html     = build_future_html(digest, new_articles)
     headline = digest.get("headline_word", "")
@@ -1871,12 +1707,15 @@ def ensure_scheduled_sends() -> list:
 # ── Scheduler ─────────────────────────────────────────────────────────────────
 
 def _validate_env():
-    missing = [k for k in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "ANTHROPIC_API_KEY")
+    # 本紙の考察・構造化は OpenAI、返信への回答（web検索つき）は Claude を使う
+    missing = [k for k in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "OPENAI_API_KEY")
                if not os.environ.get(k)]
     if missing:
         print(f"ERROR: Missing environment variables: {', '.join(missing)}")
         print("See .env.example for setup instructions.")
         sys.exit(1)
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        print("  [WARN] ANTHROPIC_API_KEY が未設定 — 配信はできますが、返信への回答はできません")
 
 def _diagnose_gmail_auth(e: Exception, pw: str) -> str:
     """Gmail の認証エラーを、直すべき設定が分かる日本語にする（値そのものは出さない）。"""
