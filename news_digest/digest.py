@@ -812,6 +812,9 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
       "reading": "【kind=essay のときのみ・event では空文字列】その論考の中身を一本で書く。何を論じ、どんな論拠で、どこが新しいのか（または見落とされがちな点は何か）。今日の出来事群を俯瞰した解釈として読めるようにする。『権力は腐敗する』式の何にでも当てはまる抽象論は禁止。220〜280字。"
     }}
   ],
+  "brief": [
+    {{"index": <元の番号（整数）>, "title_ja": "一行で分かる日本語の見出し（30字以内。出来事が分かる具体的な書き方で、『〜について』のような曖昧な見出しにしない）"}}
+  ],
   "headline_word": "今日の主要ニュース10件が束になって示す『世界の今の状態』を、コンセプチュアルに15文字以内で表現する。具体的な固有名詞や出来事を列挙するのではなく、それらを貫く本質的なテーマやダイナミクスを一言で捉えること。抽象的すぎず、具体的すぎず、読んだ人が『なるほど、そういう時代か』と感じられる表現。例：「秩序の再編と問い直し」「加速する断絶と模索」「実利主義が席巻する世界」など"
 }}
 
@@ -822,6 +825,7 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
 ※【時事ニュース優先・重要】取り上げる10件は、原則として最近実際に起きた出来事・発表・動き（＝時事ニュース）を選ぶこと。トレンド解説記事は、選んだ時事ニュースの背景・構造を説明する材料として reading に活用するのが基本。それ自体が際立って優れた論考で単体で取り上げる価値がある場合に限り essay として選んでよい。**kind=essay は10件中2件まで（厳守）。残り8件以上は必ず event にする。**速報の羅列ではなく、構造的な意味を持つ出来事を優先する。もしあるカテゴリのプールに時事性のある記事が乏しい場合は、その中で最も『出来事性』の高いものを選ぶ。
 ※【記事の組み立て・厳守】kind=event は **surface（表出した出来事）→ structure（その背景にある構造）** の順で読まれる。reading は空文字列にする。surface はそれだけで出来事が分かるように書き、structure は「この出来事の下で以前から働いていた力」を受けて書く——2つ並べて「こういうことが起き、その下にはこういう構造がある」と一本の線になること。structure に出来事の事実を繰り返さない／surface に評価・見通しを書かない。
 ※【kind=essay】structure と surface を空文字列にし、reading に一本で書く——essay は全体が解釈なので、事実と解釈に割る意味がない。essay は「個々の出来事を俯瞰して解釈したもの」として置かれる。科学の発見を報じた記事は event（構造＝その分野で積み上がっていた問い／表出＝今回示された結果）、哲学・批評・思想の論考は essay。
+※【そのほかの動き】本編10件に選ばなかった記事のうち、知っておく価値のあるものを8件、brief に index と title_ja だけ返す（解説は書かない）。本編10件と同じ出来事は入れない。分野が偏らないよう散らす。
 ※【テーマ分散・厳守】10件は互いに異なる主題で構成すること。同一号の中で同じ主題の記事を偏って選ばない（例：AI・生成AIばかり、同じ紛争ばかり、にしない）。同種の候補しかない場合のみ重複を許容する。
 ※「投資家として」「コンサルタントとして」「政治家として」のような、特定の立場に立った示唆・アドバイスは書かないこと。あくまで事象そのものの構造と含意を描くこと。
 """
@@ -830,10 +834,18 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
 # 記事の収集・選別の材料づくり・配信はこれまでどおりこちら側の仕組み。
 DIGEST_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["indicators_analysis", "articles", "headline_word"],
+    "required": ["indicators_analysis", "articles", "brief", "headline_word"],
     "properties": {
         "indicators_analysis": {"type": "string"},
         "headline_word": {"type": "string"},
+        "brief": {
+            "type": "array",
+            "items": {
+                "type": "object", "additionalProperties": False,
+                "required": ["index", "title_ja"],
+                "properties": {"index": {"type": "integer"}, "title_ja": {"type": "string"}},
+            },
+        },
         "articles": {
             "type": "array",
             "items": {
@@ -1004,6 +1016,25 @@ def build_html(digest: dict, articles: list[dict], session_label: str, market_da
     俯瞰して読む ── 解説
   </div>""" + essay_cards)
 
+    # そのほかの動き：本編に入らなかったニュースを見出しだけ並べる
+    brief_rows = ""
+    for b in digest.get("brief", []):
+        title = str(b.get("title_ja") or "").strip()
+        if not title:
+            continue
+        src = article_map.get(b.get("index", 0), {})
+        url = src.get("url", "#")
+        brief_rows += (f'<li style="margin:5px 0;line-height:1.55;">'
+                       f'<a href="{url}" style="color:#334155;text-decoration:none;">{htmllib.escape(title)}</a>'
+                       f'<span style="color:#9ca3af;font-size:10px;"> · {htmllib.escape(str(src.get("source","")))}</span></li>')
+    brief_panel = f"""
+  <div style="background:white;margin:0 0 20px;border-radius:10px;padding:16px 24px;
+              box-shadow:0 1px 5px rgba(0,0,0,0.07);">
+    <div style="font-size:10px;font-weight:700;color:#64748b;letter-spacing:2px;
+                text-transform:uppercase;margin-bottom:8px;">そのほかの動き</div>
+    <ul style="margin:0;padding-left:18px;font-size:12px;color:#334155;">{brief_rows}</ul>
+  </div>""" if brief_rows else ""
+
     return f"""<!DOCTYPE html>
 <html lang="ja">
 <head><meta charset="UTF-8">
@@ -1037,6 +1068,9 @@ def build_html(digest: dict, articles: list[dict], session_label: str, market_da
 
   <!-- 俯瞰して読む：出来事を持たない解説記事 -->
   {essay_cards}
+
+  <!-- そのほかの動き（見出しだけ） -->
+  {brief_panel}
 
   <!-- Reply invitation -->
   <div style="background:#1a1a2e;color:#e2e6f3;padding:18px 24px;border-radius:10px;margin:4px 0 20px;">
