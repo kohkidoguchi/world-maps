@@ -50,7 +50,9 @@ SENDER_EMAIL     = os.environ.get("GMAIL_ADDRESS", "")
 GMAIL_APP_PASS   = os.environ.get("GMAIL_APP_PASSWORD", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 OPENAI_API_KEY   = os.environ.get("OPENAI_API_KEY", "")  # 本紙の考察・構造化はこちら（OpenAI）で行う
-OPENAI_MODEL     = os.environ.get("OPENAI_MODEL", "gpt-6.3-astra")
+# GitHub Actions の ${{ vars.OPENAI_MODEL }} は未設定でも空文字で渡ってくるため、
+# os.environ.get の既定値では拾えない。空なら既定モデルに落とす。
+OPENAI_MODEL     = (os.environ.get("OPENAI_MODEL") or "").strip() or "gpt-6.3-astra"
 
 # 配信は「自己完結アカウント」方式：各アドレスが自分自身へ配信し、返信も自分で受ける。
 # 英語日記アプリと同じ設計。2人目（dunsri）はアプリパスワードが設定されている時だけ有効。
