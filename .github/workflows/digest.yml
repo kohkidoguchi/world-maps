@@ -24,6 +24,11 @@ on:
         description: 'Send only to this address (test)'
         required: false
         default: ''
+      force:
+        description: 'Resend even if today has already been delivered'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: digest
@@ -74,7 +79,11 @@ jobs:
         id: mode
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "flag=--${{ inputs.edition }}" >> $GITHUB_OUTPUT
+            if [ "${{ inputs.force }}" = "true" ]; then
+              echo "flag=--${{ inputs.edition }} --force" >> $GITHUB_OUTPUT
+            else
+              echo "flag=--${{ inputs.edition }}" >> $GITHUB_OUTPUT
+            fi
           elif [ "${{ github.event.schedule }}" = "13 22 * * *" ]; then
             echo "flag=--morning" >> $GITHUB_OUTPUT
           elif [ "${{ github.event.schedule }}" = "13 23 * * 6" ]; then
