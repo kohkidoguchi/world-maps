@@ -1858,6 +1858,16 @@ def main():
                   "DUNSRI_GMAIL_APP_PASSWORD（ローカル .env と同じ値）を設定し直してください")
             sys.exit(2)
 
+    if "--test-reply" in args:
+        # 返信への回答（web検索つき）の経路だけを、メールを送らずに確かめる
+        i = args.index("--test-reply")
+        question = args[i + 1] if len(args) > i + 1 and not args[i + 1].startswith("--") else (
+            "今朝の号で触れていた長期金利の話ですが、いまの日本の10年債利回りは何%で、"
+            "この1年でどう動きましたか。出典もつけてください。")
+        print(f"[test-reply] 問い: {question}\n")
+        print(answer_reply("[Digest] テスト", question))
+        return
+
     if "--now" in args or "--morning" in args:
         run_digest("morning", force=force or "--now" in args)
         return
