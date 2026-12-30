@@ -101,7 +101,6 @@ jobs:
           DUNSRI_GMAIL_APP_PASSWORD: ${{ secrets.DUNSRI_GMAIL_APP_PASSWORD }}
           DUNSRI_ADDRESS: ${{ secrets.DUNSRI_ADDRESS }}
           USER_PROFILE: ${{ secrets.USER_PROFILE }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
           DIGEST_ONLY: ${{ inputs.only }}

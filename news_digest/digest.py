@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
 Daily News Digest
-Fetches RSS feeds twice daily, selects key articles with Claude, sends HTML email.
+Fetches RSS feeds twice daily, selects and writes up key articles with OpenAI,
+sends HTML email. All judgement (dashboard summary, article pick, prose, replies)
+runs on OpenAI; this script only gathers data, builds the HTML and sends the mail.
 
 Usage:
   python digest.py           # Start scheduler (07:00 and 21:00 JST)
@@ -11,7 +13,6 @@ Usage:
 """
 
 import feedparser
-import anthropic
 import smtplib
 import imaplib
 import email as emaillib
@@ -48,8 +49,7 @@ if sys.platform == "win32":
 
 SENDER_EMAIL     = os.environ.get("GMAIL_ADDRESS", "")
 GMAIL_APP_PASS   = os.environ.get("GMAIL_APP_PASSWORD", "")
-ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-OPENAI_API_KEY   = os.environ.get("OPENAI_API_KEY", "")  # 本紙の考察・構造化はこちら（OpenAI）で行う
+OPENAI_API_KEY   = os.environ.get("OPENAI_API_KEY", "")  # 考察・判断・文章はすべてこちら（OpenAI）で行う
 # GitHub Actions の ${{ vars.OPENAI_MODEL }} は未設定でも空文字で渡ってくるため、
 # os.environ.get の既定値では拾えない。空なら既定モデルに落とす。
 OPENAI_MODEL     = (os.environ.get("OPENAI_MODEL") or "").strip() or "gpt-6.3-astra"
@@ -77,7 +77,7 @@ MAX_REPLIES_PER_RUN  = 5   # 1回の実行で回答する返信の上限（ジ�
 DRY_RUN = "--dry-run" in sys.argv   # 送信せずHTMLをファイルに書き出す（検証用）
 MAX_PER_FEED         = 8    # articles fetched per feed（更新の速いフィードから新着を多めに拾う）
 FRESH_DAYS           = 3    # この日数より古い記事は候補から外す（毎日配信：新着中心、週末明けも拾える幅）
-MAX_TO_CLAUDE        = 120  # 生成モデルに渡す記事数の上限（全カテゴリを含める）
+MAX_TO_MODEL         = 120  # 生成モデル（OpenAI）に渡す記事数の上限（全カテゴリを含める）
 ARTICLES_IN_DIGEST   = 10   # 取り上げるニュース件数（★の影響度つき）
 
 # ── RSS Feeds ──────────────────────────────────────────────────────────────────
@@ -557,7 +557,7 @@ def _format_market_for_prompt(market_data: dict) -> str:
 
 
 def _build_indicators_html(market_data: dict, indicators_analysis: str) -> str:
-    """Build the 定点観測 panel with live data table + Claude's analysis."""
+    """Build the 定点観測 panel with live data table + the model's analysis."""
     has_table = bool(market_data) or bool(STRUCTURAL_STATS)
     if not has_table and not indicators_analysis:
         return ""
@@ -911,6 +911,62 @@ def _openai_json(prompt: str, schema: dict, name: str) -> dict:
             raise ValueError(f"No JSON found in OpenAI response:\n{raw[:300]}")
         return json.loads(m.group())
 
+
+def _responses_text(body: dict) -> str:
+    """Responses API の返りから、本文テキストだけを拾う（検索結果や推論ブロックは捨てる）。"""
+    direct = body.get("output_text")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    chunks = []
+    for item in body.get("output") or []:
+        for c in (item.get("content") or []):
+            if c.get("type") in ("output_text", "text") and c.get("text"):
+                chunks.append(c["text"])
+    return "\n".join(chunks).strip()
+
+
+def _openai_search_text(prompt: str, max_output_tokens: int = 8000) -> str:
+    """web検索つきで文章を書かせる（Responses API）。使えない環境では呼び出し側が下にフォールバックする。"""
+    import requests as _req
+    if not OPENAI_API_KEY:
+        raise RuntimeError("OPENAI_API_KEY が未設定です（考察・文章生成は OpenAI で行います）")
+    r = _req.post(
+        "https://api.openai.com/v1/responses",
+        headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
+        json={"model": OPENAI_MODEL, "input": prompt,
+              "tools": [{"type": "web_search"}],
+              "max_output_tokens": max_output_tokens},
+        timeout=900,
+    )
+    if r.status_code != 200:
+        raise RuntimeError(f"OpenAI {r.status_code}: {r.text[:300]}")
+    body = r.json()
+    u = body.get("usage") or {}
+    print(f"  OpenAI {OPENAI_MODEL} +web検索: in={u.get('input_tokens')} "
+          f"out={u.get('output_tokens')} status={body.get('status')}")
+    return _responses_text(body)
+
+
+def _openai_text(prompt: str) -> str:
+    """検索なしで文章を書かせる（本紙の生成と同じ chat/completions を使う、確実な経路）。"""
+    import requests as _req
+    if not OPENAI_API_KEY:
+        raise RuntimeError("OPENAI_API_KEY が未設定です（考察・文章生成は OpenAI で行います）")
+    r = _req.post(
+        "https://api.openai.com/v1/chat/completions",
+        headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
+        json={"model": OPENAI_MODEL,
+              "messages": [{"role": "user", "content": prompt}]},
+        timeout=900,
+    )
+    if r.status_code != 200:
+        raise RuntimeError(f"OpenAI {r.status_code}: {r.text[:300]}")
+    body = r.json()
+    u = body.get("usage") or {}
+    print(f"  OpenAI {OPENAI_MODEL}: in={u.get('prompt_tokens')} out={u.get('completion_tokens')}")
+    return (body["choices"][0]["message"].get("content") or "").strip()
+
+
 FUTURE_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["articles", "future_snapshot", "headline_word"],
@@ -937,7 +993,7 @@ FUTURE_SCHEMA = {
 def select_and_summarize(articles: list[dict], session_label: str, edition: str, market_data: dict,
                          recent_topics: list | None = None,
                          ) -> dict:
-    prompt = _build_prompt(articles[:MAX_TO_CLAUDE], session_label, edition, market_data, recent_topics)
+    prompt = _build_prompt(articles[:MAX_TO_MODEL], session_label, edition, market_data, recent_topics)
     return _openai_json(prompt, DIGEST_SCHEMA, "digest")
 
 # ── HTML Email Builder ─────────────────────────────────────────────────────────
@@ -1098,7 +1154,7 @@ def build_html(digest: dict, articles: list[dict], session_label: str, market_da
 
   <!-- Footer -->
   <div style="text-align:center;padding:20px;font-size:11px;color:#aaa;">
-    Generated by Claude
+    Generated by OpenAI
   </div>
 
 </div>
@@ -1209,7 +1265,7 @@ def run_digest(edition: str, force: bool = False):
     # 6. 選別と考察・構造化は OpenAI に任せる（直近号の焼き直しは避けさせる）
     recent_topics = _load_recent_topics()
     session_label = f"{datetime.now().strftime('%Y-%m-%d')} {label}"
-    print(f"  Sending {min(len(new_articles), MAX_TO_CLAUDE)} articles to OpenAI...")
+    print(f"  Sending {min(len(new_articles), MAX_TO_MODEL)} articles to OpenAI...")
     digest = select_and_summarize(new_articles, session_label, edition, market_data, recent_topics)
 
     # 7. Build HTML
@@ -1395,7 +1451,7 @@ def build_future_html(digest: dict, articles: list[dict]) -> str:
 
   <!-- Footer -->
   <div style="text-align:center;padding:20px;font-size:11px;color:#aaa;">
-    Generated by Claude
+    Generated by OpenAI
   </div>
 
 </div>
@@ -1433,7 +1489,7 @@ def run_future_digest(force: bool = False):
     _save_cache(cache)
 
     # 5. 選別と読み解きは OpenAI に任せる（本紙と同じ方針）
-    digest = _openai_json(_build_future_prompt(new_articles[:MAX_TO_CLAUDE]), FUTURE_SCHEMA, "frontier")
+    digest = _openai_json(_build_future_prompt(new_articles[:MAX_TO_MODEL]), FUTURE_SCHEMA, "frontier")
 
     html     = build_future_html(digest, new_articles)
     headline = digest.get("headline_word", "")
@@ -1513,8 +1569,7 @@ def _md_to_html(text: str) -> str:
     return esc.replace("\n", "<br>")
 
 def answer_reply(subject: str, body: str) -> str:
-    """読者の返信に対し、必要ならweb検索して回答本文（プレーン）を作る。"""
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    """読者の返信に対し、必要ならweb検索して回答本文（プレーン）を作る。考察は OpenAI に任せる。"""
     prompt = f"""{USER_PROFILE}
 
 あなたはこのニュースダイジェストの筆者です。いま読者から返信メールが届きました。
@@ -1545,22 +1600,15 @@ def answer_reply(subject: str, body: str) -> str:
 
 回答本文のみを、プレーンな文章（必要なら箇条書き可）で返してください。JSON形式にはしないこと。"""
 
-    def _call(use_tools: bool):
-        kwargs = dict(model="claude-sonnet-4-6", max_tokens=4000,
-                      messages=[{"role": "user", "content": prompt}])
-        if use_tools:
-            kwargs["tools"] = [{"type": "web_search_20250305",
-                                "name": "web_search", "max_uses": 5}]
-        return client.messages.create(**kwargs)
-
+    text = ""
     try:
-        message = _call(use_tools=True)
+        text = _openai_search_text(prompt)
     except Exception as e:
-        print(f"  [WARN] web_search unavailable ({e}); answering without search")
-        message = _call(use_tools=False)
-
-    text = "".join(getattr(b, "text", "") for b in message.content
-                   if getattr(b, "type", "") == "text").strip()
+        print(f"  [WARN] web検索つきの回答に失敗（{e}）— 検索なしで書きます")
+    if not text:                      # 検索が使えない／出力が空だったとき
+        text = _openai_text(prompt + "\n\n※【重要・今回のみ】web検索が使えません。確実に知っている"
+                                     "ことだけで答え、裏取りが要る点は『ここは確認が必要』と明示して"
+                                     "ください。調べていない数字や出典を、調べたかのように書かないこと。")
     return _strip_preamble(text)
 
 def _strip_preamble(text: str) -> str:
@@ -1598,7 +1646,7 @@ def _build_reply_html(question: str, answer: str) -> str:
     <p style="margin:0;font-size:14px;color:#333;line-height:1.9;">{_md_to_html(answer)}</p>
   </div>
   <div style="text-align:center;padding:16px;font-size:11px;color:#aaa;">
-    このメールにそのまま返信すれば、続けて質問できます · Generated by Claude
+    このメールにそのまま返信すれば、続けて質問できます · Generated by OpenAI
   </div>
 </div></body></html>"""
 
@@ -1755,15 +1803,14 @@ def ensure_scheduled_sends() -> list:
 # ── Scheduler ─────────────────────────────────────────────────────────────────
 
 def _validate_env():
-    # 本紙の考察・構造化は OpenAI、返信への回答（web検索つき）は Claude を使う
+    # 考察・選別・文章（冒頭の要約、記事の選定、返信への回答）はすべて OpenAI。
+    # こちら側は記事・相場データの取得、HTML の組み立て、メールの送受信だけを担う。
     missing = [k for k in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "OPENAI_API_KEY")
                if not os.environ.get(k)]
     if missing:
         print(f"ERROR: Missing environment variables: {', '.join(missing)}")
         print("See .env.example for setup instructions.")
         sys.exit(1)
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("  [WARN] ANTHROPIC_API_KEY が未設定 — 配信はできますが、返信への回答はできません")
 
 def _diagnose_gmail_auth(e: Exception, pw: str) -> str:
     """Gmail の認証エラーを、直すべき設定が分かる日本語にする（値そのものは出さない）。"""
@@ -1780,7 +1827,7 @@ def _diagnose_gmail_auth(e: Exception, pw: str) -> str:
 
 def check_mail_credentials() -> bool:
     """配信前に各アカウントの Gmail ログインだけ試す（数秒）。
-    認証が壊れていると、記事収集と Claude の生成（＝費用）を済ませた後に送信だけ失敗して
+    認証が壊れていると、記事収集と OpenAI の生成（＝費用）を済ませた後に送信だけ失敗して
     「成功」に見えてしまうので、先に落として原因を出す。全滅なら False。"""
     ok = 0
     for acct, pw in DELIVERY_ACCOUNTS:
