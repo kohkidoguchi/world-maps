@@ -1085,9 +1085,11 @@ def fetch_bodies(articles: list[tuple[int, dict]]) -> dict[int, tuple[str, str]]
             except Exception as e:
                 out[idx] = ("", f"error:{type(e).__name__}")
     ok = sum(1 for b, st in out.values() if st == "ok")
-    blocked = sorted({st for _, st in out.values() if st != "ok"})
+    host_of = {idx: urlparse(a["url"]).netloc for idx, a in articles}
+    blocked = sorted(f"{host_of.get(idx, '?')}（{st}）"
+                     for idx, (_, st) in out.items() if st != "ok")
     print(f"  Article bodies: {ok}/{len(out)} fetched"
-          + (f" — 取れなかったもの: {', '.join(blocked)}（要約で書きます）" if blocked else ""))
+          + (f" — 本文が読めず要約で書くもの: {', '.join(blocked)}" if blocked else ""))
     return out
 
 
