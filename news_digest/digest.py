@@ -2074,6 +2074,32 @@ def main():
                   "DUNSRI_GMAIL_APP_PASSWORD（ローカル .env と同じ値）を設定し直してください")
             sys.exit(2)
 
+    if "--audit-feeds" in args:
+        # 媒体ごとに「RSS要約の長さ」と「本文が取れるか」を測る。購読の効きどころを見るための診断。
+        import statistics
+        from concurrent.futures import ThreadPoolExecutor
+        per_feed = 3
+        rows = []
+        all_arts = fetch_articles()
+        by_source: dict[str, list[dict]] = {}
+        for a in all_arts:
+            by_source.setdefault(a["source"], []).append(a)
+        for source, arts in sorted(by_source.items()):
+            sample = arts[:per_feed]
+            with ThreadPoolExecutor(max_workers=BODY_WORKERS) as ex:
+                results = list(ex.map(lambda a: fetch_article_body(a["url"]), sample))
+            summ = [len(a.get("summary") or "") for a in sample]
+            okl  = [len(b) for b, st in results if st == "ok"]
+            sts  = [st for _, st in results]
+            rows.append((source, len(arts), int(statistics.mean(summ)) if summ else 0,
+                         f"{sum(1 for st in sts if st == 'ok')}/{len(sts)}",
+                         int(statistics.mean(okl)) if okl else 0,
+                         ",".join(sorted(set(st for st in sts if st != "ok"))) or "-"))
+        print(f"\n{'媒体':26} {'記事':>4} {'要約字':>6} {'本文取得':>8} {'本文字':>7}  失敗理由")
+        for r in rows:
+            print(f"{r[0]:26} {r[1]:>4} {r[2]:>6} {r[3]:>8} {r[4]:>7}  {r[5]}")
+        return
+
     if "--test-body" in args:
         # 本文取得・抽出だけを確かめる（メールは送らない）。URL は複数渡せる。
         i = args.index("--test-body")
