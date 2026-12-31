@@ -19,7 +19,7 @@ on:
         required: false
         default: 'replies'
         type: choice
-        options: [morning, evening, future, replies, test-reply]
+        options: [morning, evening, future, replies, test-reply, test-body]
       only:
         description: 'Send only to this address (test)'
         required: false

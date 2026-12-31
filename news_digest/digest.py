@@ -704,9 +704,55 @@ def _build_indicators_html(market_data: dict, indicators_analysis: str) -> str:
 
 # ── 考察・構造化（OpenAI）─────────────────────────────────────────────────────
 
+WRITING_FIELDS = """
+      "surface": "【kind=event のときのみ・essay では空文字列】**何が起きたか**を、記事に書いてある事実だけで具体的に書く。記事の冒頭に置かれるので、これだけ読んでも出来事が分かること。原文にある範囲で、誰が・いつ・どこで・何を決めた／行ったか、金額・数量・期間・比率などの数字、当事者と相手方、決定の中身と発効時期、直前の経緯を拾う。原文の固有名詞と数字は省略しない。原文にない事実は足さない。評価や見通しは書かない。**260字以内**（原文が短ければ短くてよい。字数のために情報を補わない）。",
+      "structure": "【kind=event のときのみ・essay では空文字列】**記事が述べているその出来事の背景**を書く。あなたの分析ではなく、原文が挙げている事情・原因・文脈・経緯の報告にする。原文がそれらを述べている範囲で『①以前からこういう事情があった→②それが今ここまで来ている→③だからこの出来事になった』とつなぐが、原文が②③に触れていなければ①だけで止める——足りない段を一般知識で補うことはしない。原文が背景にまったく触れていない記事では、記事が示す直前の経緯だけを一文で書く。出来事の事実をここで繰り返さない。**200字以内**（短くてよい）。",
+      "reading": "【kind=essay のときのみ・event では空文字列】その論考の中身を一本で書く。何を論じ、どんな論拠で、どこが新しいのか（または見落とされがちな点は何か）。今日の出来事群を俯瞰した解釈として読めるようにする。『権力は腐敗する』式の何にでも当てはまる抽象論は禁止。これも論考が述べていることの報告であって、あなたの評価や賛否を足さない。280字以内。"
+"""
+
+WRITING_NOTES = """
+※【記事の組み立て・厳守】kind=event は **surface（表出した出来事）→ structure（その背景にある構造）** の順で読まれる。reading は空文字列にする。surface はそれだけで出来事が分かるように書き、structure は「この出来事の下で以前から働いていた力」を受けて書く——2つ並べて「こういうことが起き、その下にはこういう構造がある」と一本の線になること。structure に出来事の事実を繰り返さない／surface に評価・見通しを書かない。**structure は、原文が背景を述べている範囲で「だからこの出来事が起きた」へ着地させる**こと。仕組みの一般論（「〜すれば〜になる場合がある」）を並べただけで終わるのは不可。ただし着地させたいがために、原文にない事情や因果を推測で足すのはもっと不可——その場合は原文が言っている分だけを短く書く。書き上げたら、surface と structure の一文一文が、渡された Title と Summary のどこに根拠があるかを言えるか確認する。言えない文は削る。
+※【kind=essay】structure と surface を空文字列にし、reading に一本で書く——essay は全体が解釈なので、事実と解釈に割る意味がない。essay は「個々の出来事を俯瞰して解釈したもの」として置かれる。科学の発見を報じた記事は event（構造＝その分野で積み上がっていた問い／表出＝今回示された結果）、哲学・批評・思想の論考は essay。
+"""
+
+RULES = """━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+【文体ルール（全ての日本語テキストに適用・最優先）】
+『一度読んだだけで、頭に残る』ことを最優先にする（声に出して読んでも自然な文であること）。
+- 一文を短く。目安40〜60字で区切り、一文に情報を詰め込みすぎない。
+- 硬い漢語調・書き言葉ではなく、日常の話し言葉に近い自然な言い回しを選ぶ（例：「〜を余儀なくされた」→「〜せざるを得なくなった」、「示唆している」→「という見方が出ている／〜かもしれない」）。
+- 専門用語やカタカナ語を使うときは、その直後に一言でやさしく言い換える（例：「利回り、つまりお金を貸したときの利息の割合が…」）。
+- 目で見て初めて分かる書き方（記号の羅列、括弧の入れ子、「A/B」のスラッシュ）は避け、前から順に読める語順にする。
+- ただし、やさしくしても内容の深さ・分析の鋭さ・事実の正確さは一切落とさない。難しいことを、易しい言葉で、正確に伝える。
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+【論理ルール（全ての日本語テキストに適用・文体ルールと同格）】
+端的であることと、論理が緩むことは別。短くてよいが、厳密に読んでも筋の通る文章にする。
+- 文を並べただけで済ませない。隣り合う文は「だから」「そのため」「その結果」「一方で」のいずれかの関係でつながっていること。関係を言えない文は削る。
+- 前提は「実際にいまそうなっている事実」として書く。一般論の条件文（「〜すれば〜になる場合がある」）を並べ、それが今あてはまるのかを言わないまま終わらせない。方向（上がった／下回った）を明示し、程度が言えるなら書く。
+- 結論まで到達させる。最後の一文は、条件や可能性の提示ではなく、説明しようとしている対象（その出来事・数字・論点）そのものに着地する。「〜の場合がある」「〜の可能性もある」で論証を締めない。
+- 段を飛ばさない。AからCを言うのにBが要るなら、Bを一文で書く。読者が補って初めてつながる文章にしない。
+- その対象の個別性に答える。規模・時期・当事者・なぜ今か・なぜこの形なのか——他と区別している特徴を説明せず、一般論で終わらせない。
+- 書き終えたら一文ずつ「消すと筋が切れるか」を確かめる。切れない文は情報であって論理ではないので削る。
+- ただし下の【原文準拠ルール】が優先する。筋を通すために、原文にない段を推測で足さない。材料が足りないときは、埋めずに短く止める。
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+【原文準拠ルール（surface と structure に適用・全ルール中で最優先）】
+この2つは「記事に書いてあることの報告」であって、あなたの分析ではない。解釈は最小限にする。
+- 渡された原文（Body があればその本文、無ければ Summary）に書いてあることだけで書く。そこに無い数字・固有名詞・経緯・因果を、一般知識や推測で補わない。
+- 表現も原文に寄せる。日本語として自然に訳すのはよいが、言い換えで意味を足したり強めたりしない（原文の「減少」を「崩壊」にしない）。数字・単位・期間・固有名詞は原文のまま写す。
+- 評価・見通し・含意は書かない。原文がそう述べている場合に限り、「〜は…とみている」のように、誰の見解かが分かる形で書く。地の文で事実にしない。
+- 原文が背景に触れていなければ、背景を作らない。記事が述べている範囲（当事者の説明、関係者の発言、記事が挙げる前提や経緯）だけを書き、足りなければ一文で止めてよい。
+- 字数はすべて上限であって、ノルマではない。字数を満たすために原文にない情報を足すのは、最も避けるべき誤り。
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+"""
+
+
 def _build_prompt(articles: list[dict], session_label: str, edition: str, market_data: dict,
-                  recent_topics: list | None = None,
+                  recent_topics: list | None = None, *, write: bool = True,
                   ) -> str:
+    """write=False なら「10件を選ぶところまで」。本文を取ってから別便で書かせる二段構えで使う。"""
     slots = MORNING_SLOTS if edition == "morning" else EVENING_SLOTS
     edition_role = (
         "【朝刊の役割】今日何が動くかを掴み、仕事・判断の材料を提供する。ビジネス・政治寄りの視点で。"
@@ -734,6 +780,10 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
             "政策・外交の不確実性など）として読む。平易な言葉で。"
         )
 
+    writing_fields = (",\n      " + WRITING_FIELDS.strip()) if write else ""
+    writing_notes = WRITING_NOTES.strip() if write else (
+        "※【この便では本文を書かない】surface・structure・reading は返さない。"
+        "10件の選定（index・category・title_ja・impact・unique_point・kind）と brief だけを返すこと。")
     category_sections = ""
     cat_notes = {
         "ビジネス・経済（国内）": "※必ず日本国内の企業・産業・政策・経済に関する記事を選ぶこと（海外の話題は不可）"
@@ -787,38 +837,7 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
 
 ---
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-【文体ルール（全ての日本語テキストに適用・最優先）】
-『一度読んだだけで、頭に残る』ことを最優先にする（声に出して読んでも自然な文であること）。
-- 一文を短く。目安40〜60字で区切り、一文に情報を詰め込みすぎない。
-- 硬い漢語調・書き言葉ではなく、日常の話し言葉に近い自然な言い回しを選ぶ（例：「〜を余儀なくされた」→「〜せざるを得なくなった」、「示唆している」→「という見方が出ている／〜かもしれない」）。
-- 専門用語やカタカナ語を使うときは、その直後に一言でやさしく言い換える（例：「利回り、つまりお金を貸したときの利息の割合が…」）。
-- 目で見て初めて分かる書き方（記号の羅列、括弧の入れ子、「A/B」のスラッシュ）は避け、前から順に読める語順にする。
-- ただし、やさしくしても内容の深さ・分析の鋭さ・事実の正確さは一切落とさない。難しいことを、易しい言葉で、正確に伝える。
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-【論理ルール（全ての日本語テキストに適用・文体ルールと同格）】
-端的であることと、論理が緩むことは別。短くてよいが、厳密に読んでも筋の通る文章にする。
-- 文を並べただけで済ませない。隣り合う文は「だから」「そのため」「その結果」「一方で」のいずれかの関係でつながっていること。関係を言えない文は削る。
-- 前提は「実際にいまそうなっている事実」として書く。一般論の条件文（「〜すれば〜になる場合がある」）を並べ、それが今あてはまるのかを言わないまま終わらせない。方向（上がった／下回った）を明示し、程度が言えるなら書く。
-- 結論まで到達させる。最後の一文は、条件や可能性の提示ではなく、説明しようとしている対象（その出来事・数字・論点）そのものに着地する。「〜の場合がある」「〜の可能性もある」で論証を締めない。
-- 段を飛ばさない。AからCを言うのにBが要るなら、Bを一文で書く。読者が補って初めてつながる文章にしない。
-- その対象の個別性に答える。規模・時期・当事者・なぜ今か・なぜこの形なのか——他と区別している特徴を説明せず、一般論で終わらせない。
-- 書き終えたら一文ずつ「消すと筋が切れるか」を確かめる。切れない文は情報であって論理ではないので削る。
-- ただし下の【原文準拠ルール】が優先する。筋を通すために、原文にない段を推測で足さない。材料が足りないときは、埋めずに短く止める。
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-【原文準拠ルール（surface と structure に適用・全ルール中で最優先）】
-この2つは「記事に書いてあることの報告」であって、あなたの分析ではない。解釈は最小限にする。
-- 渡された Title と Summary に書いてあることだけで書く。そこに無い数字・固有名詞・経緯・因果を、一般知識や推測で補わない。
-- 表現も原文に寄せる。日本語として自然に訳すのはよいが、言い換えで意味を足したり強めたりしない（原文の「減少」を「崩壊」にしない）。数字・単位・期間・固有名詞は原文のまま写す。
-- 評価・見通し・含意は書かない。原文がそう述べている場合に限り、「〜は…とみている」のように、誰の見解かが分かる形で書く。地の文で事実にしない。
-- 原文が背景に触れていなければ、背景を作らない。記事が述べている範囲（当事者の説明、関係者の発言、記事が挙げる前提や経緯）だけを書き、足りなければ一文で止めてよい。
-- 字数はすべて上限であって、ノルマではない。字数を満たすために原文にない情報を足すのは、最も避けるべき誤り。
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
+{RULES}
 各カテゴリから指定件数を必ず選び、合計10件を以下のJSON形式のみで返してください（前後の説明文は不要）：
 
 {{
@@ -830,10 +849,8 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
       "title_ja": "記事タイトルの日本語訳（意訳可・簡潔に）",
       "impact": <影響度を5段階の整数（1〜5）で。5=世界や社会を大きく動かす重大ニュース、4=重要、3=中程度、2=やや小さい、1=限定的。その出来事が経済・政治・社会に与えるインパクトの大きさで判断する>,
       "unique_point": "この記事のユニークな点・最大のポイントを1文で端的に（要約の前に読者の関心を引く導入）",
-      "kind": "event または essay。event＝実際に起きた出来事・発表・決定を報じた記事（大半はこちら）。essay＝特定の日付の出来事ではなく、論考・分析・トレンド解説そのものが中身の記事。",
-      "surface": "【kind=event のときのみ・essay では空文字列】**何が起きたか**を、記事に書いてある事実だけで具体的に書く。記事の冒頭に置かれるので、これだけ読んでも出来事が分かること。原文にある範囲で、誰が・いつ・どこで・何を決めた／行ったか、金額・数量・期間・比率などの数字、当事者と相手方、決定の中身と発効時期、直前の経緯を拾う。原文の固有名詞と数字は省略しない。原文にない事実は足さない。評価や見通しは書かない。**260字以内**（原文が短ければ短くてよい。字数のために情報を補わない）。",
-      "structure": "【kind=event のときのみ・essay では空文字列】**記事が述べているその出来事の背景**を書く。あなたの分析ではなく、原文が挙げている事情・原因・文脈・経緯の報告にする。原文がそれらを述べている範囲で『①以前からこういう事情があった→②それが今ここまで来ている→③だからこの出来事になった』とつなぐが、原文が②③に触れていなければ①だけで止める——足りない段を一般知識で補うことはしない。原文が背景にまったく触れていない記事では、記事が示す直前の経緯だけを一文で書く。出来事の事実をここで繰り返さない。**200字以内**（短くてよい）。",
-      "reading": "【kind=essay のときのみ・event では空文字列】その論考の中身を一本で書く。何を論じ、どんな論拠で、どこが新しいのか（または見落とされがちな点は何か）。今日の出来事群を俯瞰した解釈として読めるようにする。『権力は腐敗する』式の何にでも当てはまる抽象論は禁止。これも論考が述べていることの報告であって、あなたの評価や賛否を足さない。280字以内。"
+      "kind": "event または essay。event＝実際に起きた出来事・発表・決定を報じた記事（大半はこちら）。essay＝特定の日付の出来事ではなく、論考・分析・トレンド解説そのものが中身の記事。"
+{writing_fields}
     }}
   ],
   "brief": [
@@ -847,8 +864,7 @@ def _build_prompt(articles: list[dict], session_label: str, edition: str, market
 ※「国内」は日本国内を指す。
 ※【重複の禁止・厳守】同じ出来事・発表は、10件の中に1件だけ。複数のソースが報じていれば最も詳細な1件を選ぶ。別角度・別側面でも同じ出来事なら2件にしない（例：首脳会談の合意そのものと、同じ会談を扱う別記事）。選び終えたら10件を見直し、同じ出来事を指しているものが無いか必ず確認すること。
 ※【時事ニュース優先・重要】取り上げる10件は、原則として最近実際に起きた出来事・発表・動き（＝時事ニュース）を選ぶこと。トレンド解説記事は、選んだ時事ニュースの背景・構造を説明する材料として reading に活用するのが基本。それ自体が際立って優れた論考で単体で取り上げる価値がある場合に限り essay として選んでよい。**kind=essay は10件中2件まで（厳守）。残り8件以上は必ず event にする。**速報の羅列ではなく、構造的な意味を持つ出来事を優先する。もしあるカテゴリのプールに時事性のある記事が乏しい場合は、その中で最も『出来事性』の高いものを選ぶ。
-※【記事の組み立て・厳守】kind=event は **surface（表出した出来事）→ structure（その背景にある構造）** の順で読まれる。reading は空文字列にする。surface はそれだけで出来事が分かるように書き、structure は「この出来事の下で以前から働いていた力」を受けて書く——2つ並べて「こういうことが起き、その下にはこういう構造がある」と一本の線になること。structure に出来事の事実を繰り返さない／surface に評価・見通しを書かない。**structure は、原文が背景を述べている範囲で「だからこの出来事が起きた」へ着地させる**こと。仕組みの一般論（「〜すれば〜になる場合がある」）を並べただけで終わるのは不可。ただし着地させたいがために、原文にない事情や因果を推測で足すのはもっと不可——その場合は原文が言っている分だけを短く書く。書き上げたら、surface と structure の一文一文が、渡された Title と Summary のどこに根拠があるかを言えるか確認する。言えない文は削る。
-※【kind=essay】structure と surface を空文字列にし、reading に一本で書く——essay は全体が解釈なので、事実と解釈に割る意味がない。essay は「個々の出来事を俯瞰して解釈したもの」として置かれる。科学の発見を報じた記事は event（構造＝その分野で積み上がっていた問い／表出＝今回示された結果）、哲学・批評・思想の論考は essay。
+{writing_notes}
 ※【そのほかの動き】本編10件に選ばなかった記事のうち、知っておく価値のあるものを8件、brief に index と title_ja だけ返す（解説は書かない）。本編10件と同じ出来事は入れない。分野が偏らないよう散らす。
 ※【テーマ分散・厳守】10件は互いに異なる主題で構成すること。同一号の中で同じ主題の記事を偏って選ばない（例：AI・生成AIばかり、同じ紛争ばかり、にしない）。同種の候補しかない場合のみ重複を許容する。
 ※「投資家として」「コンサルタントとして」「政治家として」のような、特定の立場に立った示唆・アドバイスは書かないこと。あくまで事象そのものの構造と含意を描くこと。
@@ -1001,11 +1017,190 @@ FUTURE_SCHEMA = {
     },
 }
 
+# ── 記事本文の取得 ──────────────────────────────────────────────────────────────
+# RSS の要約は媒体によっては一行しかない。原文に忠実に書かせるには本文が要るので、
+# 選ばれた10件だけ本文を取りに行く（全件取ると通信も入力トークンも無駄が大きい）。
+BODY_CHARS_MAX = 6000          # 1記事あたり、生成モデルに渡す本文の上限
+BODY_BYTES_MAX = 2_000_000     # 読み込むHTMLの上限
+BODY_TIMEOUT   = 20
+BODY_UA        = "NewsDigest/1.0 (personal reading digest)"
+BODY_WORKERS   = 6
+
+PAYWALL_HINTS = (
+    "subscribe to continue", "subscribers only", "for subscribers", "sign in to read",
+    "create an account to read", "register to continue", "subscription required",
+    "会員限定", "有料会員", "続きを読むには", "この記事は有料", "ログインしてください",
+    "購読者限定", "無料会員登録",
+)
+
+_TAG_STRIP = re.compile(
+    r"<(script|style|noscript|svg|form|nav|header|footer|aside|figure|iframe|template)\b[^>]*>.*?</\1>",
+    re.I | re.S)
+
+
+def _html_to_text(html: str) -> str:
+    """記事ページのHTMLから本文らしいテキストだけを取り出す（段落タグを拾う素朴な方式）。"""
+    html = _TAG_STRIP.sub(" ", html)
+    paras = re.findall(r"<p\b[^>]*>(.*?)</p>", html, re.I | re.S)
+    out, seen = [], set()
+    for raw in paras:
+        t = htmllib.unescape(re.sub(r"<[^>]+>", " ", raw))
+        t = re.sub(r"\s+", " ", t).strip()
+        if len(t) >= 40 and t not in seen:     # ナビ・キャプション・定型文を落とす
+            seen.add(t)
+            out.append(t)
+    return "\n".join(out).strip()
+
+
+def fetch_article_body(url: str) -> tuple[str, str]:
+    """記事本文を取りに行く。返り値は (本文, 状態)。状態は ok / paywall / short / error:…。"""
+    import requests as _req
+    try:
+        r = _req.get(url, timeout=BODY_TIMEOUT, allow_redirects=True,
+                     headers={"User-Agent": BODY_UA,
+                              "Accept": "text/html,application/xhtml+xml"})
+        if r.status_code != 200:
+            return "", f"error:HTTP {r.status_code}"
+        if "html" not in (r.headers.get("content-type") or "").lower():
+            return "", "error:not html"
+        text = _html_to_text(r.text[:BODY_BYTES_MAX])
+    except Exception as e:
+        return "", f"error:{type(e).__name__}"
+    if len(text) < 400:
+        low = text.lower()
+        return text, ("paywall" if any(h in low for h in PAYWALL_HINTS) else "short")
+    return text[:BODY_CHARS_MAX], "ok"
+
+
+def fetch_bodies(articles: list[tuple[int, dict]]) -> dict[int, tuple[str, str]]:
+    """選ばれた記事の本文をまとめて取る。キーはプロンプト上の通し番号（1始まり）。"""
+    from concurrent.futures import ThreadPoolExecutor
+    out: dict[int, tuple[str, str]] = {}
+    with ThreadPoolExecutor(max_workers=BODY_WORKERS) as ex:
+        futures = {ex.submit(fetch_article_body, a["url"]): idx for idx, a in articles}
+        for f in futures:
+            idx = futures[f]
+            try:
+                out[idx] = f.result()
+            except Exception as e:
+                out[idx] = ("", f"error:{type(e).__name__}")
+    ok = sum(1 for b, st in out.values() if st == "ok")
+    blocked = sorted({st for _, st in out.values() if st != "ok"})
+    print(f"  Article bodies: {ok}/{len(out)} fetched"
+          + (f" — 取れなかったもの: {', '.join(blocked)}（要約で書きます）" if blocked else ""))
+    return out
+
+
+WRITEUP_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["writeups"],
+    "properties": {
+        "writeups": {
+            "type": "array",
+            "items": {
+                "type": "object", "additionalProperties": False,
+                "required": ["index", "surface", "structure", "reading"],
+                "properties": {
+                    "index": {"type": "integer"},
+                    "surface": {"type": "string"},
+                    "structure": {"type": "string"},
+                    "reading": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+
+def _build_writeup_prompt(picked: list[tuple[int, dict, dict, str, str]]) -> str:
+    """選ばれた記事の原文（本文が取れたものは本文）を渡して、出来事と構造だけを書かせる。"""
+    blocks = ""
+    for idx, art, _sel, body, status in picked:
+        origin = "Body（記事本文・これが原文）" if status == "ok" else \
+                 f"Summary（本文は取得できず：{status}。ここに書かれている範囲だけで書くこと）"
+        text = body if status == "ok" else art.get("summary", "")
+        blocks += (f"\n\n### [{idx}] {art['source']}\n"
+                   f"Title: {art['title']}\n"
+                   f"Kind: {_sel.get('kind', 'event')}\n"
+                   f"{origin}:\n{text}\n")
+    return f"""{USER_PROFILE}
+
+あなたはこのニュースダイジェストの筆者です。すでに本日取り上げる記事は決まっています。
+以下の各記事について、本文（Body）に書かれていることだけを使って、出来事と背景を書いてください。
+{RULES}
+
+{blocks}
+
+---
+
+以下のJSON形式のみで返してください（前後の説明文は不要）：
+
+{{
+  "writeups": [
+    {{
+      "index": <上の通し番号（整数）>,
+      {WRITING_FIELDS.strip()}
+    }}
+  ]
+}}
+
+※ 上に挙げた記事すべてについて、漏れなく1件ずつ返すこと。index は上の番号をそのまま使う。
+※ Kind が event の記事は surface と structure を書き、reading は空文字列。Kind が essay の記事は
+   reading だけを書き、surface と structure は空文字列にする。
+※ Body がある記事は、その本文が原文。Summary しかない記事は、その要約が原文。いずれの場合も、
+   原文に書かれていないことは書かない。原文が長くても、拾うのは出来事の骨格と、原文が述べている背景だけ。
+"""
+
+
+SELECT_SCHEMA = json.loads(json.dumps(DIGEST_SCHEMA))      # 深いコピー
+for _k in ("structure", "surface", "reading"):
+    SELECT_SCHEMA["properties"]["articles"]["items"]["properties"].pop(_k)
+    SELECT_SCHEMA["properties"]["articles"]["items"]["required"].remove(_k)
+
+
 def select_and_summarize(articles: list[dict], session_label: str, edition: str, market_data: dict,
                          recent_topics: list | None = None,
                          ) -> dict:
-    prompt = _build_prompt(articles[:MAX_TO_MODEL], session_label, edition, market_data, recent_topics)
-    return _openai_json(prompt, DIGEST_SCHEMA, "digest")
+    """二段構え：①要約で10件を選ばせる → ②選ばれた記事の本文を取り、その原文だけで書かせる。
+    本文が取れなかった記事は、これまでどおり要約の範囲で書かせる。"""
+    pool = articles[:MAX_TO_MODEL]
+
+    # ① 選別（本文はまだ渡さない）
+    digest = _openai_json(
+        _build_prompt(pool, session_label, edition, market_data, recent_topics, write=False),
+        SELECT_SCHEMA, "digest-select")
+    selected = digest.get("articles") or []
+    if not selected:
+        raise RuntimeError("OpenAI が記事を1件も選びませんでした")
+
+    # ② 選ばれた記事の本文を取得
+    wanted = [(it.get("index", 0), pool[it["index"] - 1])
+              for it in selected
+              if isinstance(it.get("index"), int) and 1 <= it["index"] <= len(pool)]
+    bodies = fetch_bodies(wanted)
+
+    picked = []
+    by_index = {it.get("index"): it for it in selected}
+    for idx, art in wanted:
+        body, status = bodies.get(idx, ("", "error:missing"))
+        picked.append((idx, art, by_index.get(idx, {}), body, status))
+
+    # ③ 原文から書かせる
+    print(f"  Writing {len(picked)} articles from their sources...")
+    written = _openai_json(_build_writeup_prompt(picked), WRITEUP_SCHEMA, "digest-writeup")
+    texts = {w.get("index"): w for w in (written.get("writeups") or [])}
+    missing = []
+    for it in selected:
+        w = texts.get(it.get("index"))
+        if not w:
+            missing.append(it.get("index"))
+            w = {}
+        it["surface"]   = w.get("surface", "")
+        it["structure"] = w.get("structure", "")
+        it["reading"]   = w.get("reading", "")
+    if missing:
+        print(f"  [WARN] 本文が返らなかった記事: {missing}")
+    return digest
 
 # ── HTML Email Builder ─────────────────────────────────────────────────────────
 
@@ -1876,6 +2071,18 @@ def main():
             print("::error::どのアカウントも Gmail にログインできません。Secrets の GMAIL_APP_PASSWORD / "
                   "DUNSRI_GMAIL_APP_PASSWORD（ローカル .env と同じ値）を設定し直してください")
             sys.exit(2)
+
+    if "--test-body" in args:
+        # 本文取得・抽出だけを確かめる（メールは送らない）。URL は複数渡せる。
+        i = args.index("--test-body")
+        urls = [a for a in args[i + 1:] if not a.startswith("--")]
+        if not urls:
+            urls = [a["url"] for a in fetch_articles()[:5]]
+        for u in urls:
+            body, status = fetch_article_body(u)
+            print(f"\n=== {status} | {len(body)}字 | {u}")
+            print(body[:600])
+        return
 
     if "--test-reply" in args:
         # 返信への回答（web検索つき）の経路だけを、メールを送らずに確かめる
