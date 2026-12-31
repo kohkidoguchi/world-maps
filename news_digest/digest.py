@@ -267,7 +267,10 @@ def fetch_articles() -> list[dict]:
                         continue
                     seen_urls.add(norm_url)
                     raw_summary = entry.get("summary", entry.get("description", ""))
-                    clean_summary = re.sub(r"<[^>]+>", "", raw_summary)[:600]
+                    # 全文をRSSに載せる媒体があるので、長い版も持っておく（選別には短い版、
+                    # 執筆には長い版を渡す。本文が取れなかった記事の「原文」はこれになる）。
+                    clean_full = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw_summary)).strip()
+                    clean_summary = clean_full[:600]
                     # 公開日時（UTC）。フィードによって published / updated のどちらかにある
                     ts = entry.get("published_parsed") or entry.get("updated_parsed")
                     published_at = datetime(*ts[:6], tzinfo=timezone.utc) if ts else None
@@ -277,6 +280,7 @@ def fetch_articles() -> list[dict]:
                         "title":    entry.get("title", "").strip(),
                         "url":      entry_url,
                         "summary":  clean_summary.strip(),
+                        "summary_full": clean_full[:BODY_CHARS_MAX],
                         "published": entry.get("published", ""),
                         "published_at": published_at,
                     })
@@ -1118,9 +1122,13 @@ def _build_writeup_prompt(picked: list[tuple[int, dict, dict, str, str]]) -> str
     """選ばれた記事の原文（本文が取れたものは本文）を渡して、出来事と構造だけを書かせる。"""
     blocks = ""
     for idx, art, _sel, body, status in picked:
-        origin = "Body（記事本文・これが原文）" if status == "ok" else \
-                 f"Summary（本文は取得できず：{status}。ここに書かれている範囲だけで書くこと）"
-        text = body if status == "ok" else art.get("summary", "")
+        text = body if status == "ok" else (art.get("summary_full") or art.get("summary", ""))
+        if status == "ok":
+            origin = "Body（記事本文・これが原文）"
+        elif len(text) >= 1200:
+            origin = "Feed text（記事ページは読めなかったが、配信元が長文を配信している。これが原文）"
+        else:
+            origin = f"Summary（本文は取得できず：{status}。ここに書かれている範囲だけで書くこと）"
         blocks += (f"\n\n### [{idx}] {art['source']}\n"
                    f"Title: {art['title']}\n"
                    f"Kind: {_sel.get('kind', 'event')}\n"
